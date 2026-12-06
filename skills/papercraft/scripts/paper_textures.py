@@ -56,6 +56,10 @@ import tempfile
 from pathlib import Path
 import zlib
 
+_SCRIPT_DIR = str(Path(__file__).resolve().parent)
+if _SCRIPT_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPT_DIR)
+
 from output_paths import filename_stem, output_directory, output_file
 
 import numpy as np

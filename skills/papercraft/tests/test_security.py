@@ -21,6 +21,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
 
 import ab_sheet
 import capture
+import extract_cutouts
 import measure
 import output_paths
 import paper_textures
@@ -314,6 +315,130 @@ class SecurityTests(unittest.TestCase):
         self.assertEqual(albedo.read_bytes(), b'previous output')
         self.assertEqual(list(self.base.glob('.texture-*')), [])
 
+    def test_upload_endpoint_enforces_host_origin_token_and_budget(self):
+        root = self.base / 'public'
+        root.mkdir()
+        out = self.base / 'out'
+        out.mkdir()
+        buf = io.BytesIO()
+        token = 'a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4'
+        state = {'token': token, 'fp': buf, 'seq': 0, 'bytes': 0, 'max_bytes': 16, 'limit_exceeded': False}
+        server = capture.serve(root, out, state)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+
+        def post(path, body, headers=None):
+            conn = http.client.HTTPConnection('127.0.0.1', server.server_port, timeout=3)
+            try:
+                conn.request('POST', path, body=body, headers=headers or {})
+                resp = conn.getresponse()
+                return resp.status, resp.read()
+            finally:
+                conn.close()
+
+        self.assertEqual(post(f'/__pc_chunk/{token}/0', b'abcd', {'Host': 'evil.invalid'})[0], 404)
+        self.assertEqual(post(f'/__pc_chunk/{token}/0', b'abcd', {'Origin': 'http://evil.invalid'})[0], 403)
+        self.assertEqual(post('/__pc_chunk/00000000000000000000000000000000/0', b'abcd')[0], 404)
+        self.assertEqual(post(f'/__pc_chunk/{token}/1', b'abcd')[0], 409)
+        self.assertEqual(post(f'/__pc_chunk/{token}/0', b'12345678', {'Origin': f'http://127.0.0.1:{server.server_port}'})[0], 204)
+        # Retrying seq 0 is idempotent
+        self.assertEqual(post(f'/__pc_chunk/{token}/0', b'12345678')[0], 204)
+        self.assertEqual(buf.getvalue(), b'12345678')
+        # Exceeding max_bytes returns 413 and sets limit_exceeded
+        self.assertEqual(post(f'/__pc_chunk/{token}/1', b'123456789')[0], 413)
+        self.assertTrue(state['limit_exceeded'])
+        self.assertEqual(buf.getvalue(), b'12345678')
+
+    def test_new_070_shot_and_cli_options_are_bounded(self):
+        for shot in ['time=NaN', 'time=121', 'time=-1', 'time=1,121', 'timeline=1,121',
+                     'timeline=1,NaN', 'timeline=121,30', 'timeline=1,30,121', 'timeline=1,30,0,extra']:
+            with self.subTest(shot=shot), self.assertRaises(ValueError):
+                capture.plan(shot)
+        self.assertEqual(capture.plan('shot:time=1.5,23.976'), ('shot', '', (1.5, 23.976), 'time'))
+        self.assertEqual(capture.plan('clip:timeline=2,29.97,0.5')[2:], ((2.0, 29.97, [], 0.5, None), 'video'))
+
+        root = self.base / 'public'
+        root.mkdir()
+        (root / 'index.html').write_text('fixture')
+        bad_cli = [
+            ['--hook', 'bad;alert(1)'], ['--hook', '123bad'],
+            ['--lufs', 'NaN'], ['--lufs', '10'], ['--paper-ratio', 'inf'], ['--paper-gain', 'NaN'],
+            ['--verify-frames', '-1'], ['--verify-frames', '61'],
+            ['--music-wav', 'https://example.invalid/a.wav'], ['--paper-wav', '//example.invalid/a.wav'],
+        ]
+        if os.name != 'nt':
+            target = self.base / 'real.wav'
+            target.write_bytes(b'RIFF' + b'\x00' * 40)
+            link = self.base / 'link.wav'
+            link.symlink_to(target)
+            bad_cli.append(['--music-wav', str(link)])
+        for args in bad_cli:
+            with self.subTest(args=args), mock.patch.object(sys, 'argv', ['capture.py', str(root), *args]), \
+                    mock.patch.object(capture, 'serve') as serve, contextlib.redirect_stderr(io.StringIO()):
+                with self.assertRaises(SystemExit) as result:
+                    capture.main()
+                self.assertEqual(result.exception.code, 2)
+                serve.assert_not_called()
+
+    def test_decode_page_wav_and_prep_wav_reject_untrusted_payloads(self):
+        import base64
+        dst = self.base / 'stem.wav'
+        # Disguised HLS playlist must be rejected before ffmpeg
+        hls_b64 = base64.b64encode(b'#EXTM3U\n#EXTINF:1,\nhttps://example.invalid/a.ts\n').decode()
+        with self.assertRaisesRegex(ValueError, 'RIFF/WAVE'):
+            capture.decode_page_wav(hls_b64, dst, 0)
+        # Disguised ffconcat must be rejected before ffmpeg
+        concat_b64 = base64.b64encode(b"ffconcat version 1.0\nfile '/etc/passwd'\n").decode()
+        with self.assertRaisesRegex(ValueError, 'RIFF/WAVE'):
+            capture.decode_page_wav(concat_b64, dst, 0)
+        # Oversized stem rejected before decode
+        with mock.patch.object(capture, 'MAX_AUDIO_STEM_BYTES', 64):
+            with self.assertRaisesRegex(ValueError, 'limit'):
+                capture.decode_page_wav('A' * 200, dst, 0)
+        if shutil.which('ffmpeg'):
+            hls_file = self.base / 'fake.wav'
+            hls_file.write_text('#EXTM3U\n#EXTINF:1,\nhttps://example.invalid/a.ts\n#EXT-X-ENDLIST\n')
+            with self.assertRaises(RuntimeError):
+                capture.prep_wav(hls_file, self.base / 'out1.wav', 0, 1)
+            concat_file = self.base / 'fake_concat.wav'
+            concat_file.write_text("ffconcat version 1.0\nfile 'https://example.invalid/a.wav'\n")
+            with self.assertRaises(RuntimeError):
+                capture.prep_wav(concat_file, self.base / 'out2.wav', 0, 1)
+
+    def test_extract_cutouts_rejects_bad_args_names_and_symlinks(self):
+        sheet = self.base / 'sheet.png'
+        im = Image.new('RGB', (120, 120), (255, 0, 255))
+        for y in range(20, 100):
+            for x in range(20, 100):
+                im.putpixel((x, y), (40, 120, 200))
+        im.save(sheet)
+        out = self.base / 'cutouts'
+        for bad_args in [
+            ['--names', 'CON'], ['--names', 'NUL.png'], ['--names', 'bad.'],
+            ['--tol', 'NaN'], ['--tol', 'inf'], ['--pad', '1000'], ['--despill', '100'],
+        ]:
+            with self.subTest(args=bad_args), contextlib.redirect_stdout(io.StringIO()):
+                with self.assertRaises(SystemExit) as result:
+                    extract_cutouts.main([str(sheet), '--out', str(out), *bad_args])
+                self.assertNotEqual(result.exception.code, 0)
+        if os.name != 'nt':
+            out.mkdir()
+            sentinel = self.base / 'sentinel.png'
+            sentinel.write_bytes(b'unchanged')
+            (out / 'piece_01.png').symlink_to(sentinel)
+            with contextlib.redirect_stdout(io.StringIO()):
+                with self.assertRaises(SystemExit) as result:
+                    extract_cutouts.main([str(sheet), '--out', str(out)])
+                self.assertNotEqual(result.exception.code, 0)
+            self.assertEqual(sentinel.read_bytes(), b'unchanged')
+            self.assertEqual(list(out.glob('.cutouts-*')), [])
+            out_link = self.base / 'out_link'
+            out_link.symlink_to(out, target_is_directory=True)
+            with contextlib.redirect_stdout(io.StringIO()):
+                with self.assertRaises(SystemExit) as result:
+                    extract_cutouts.main([str(sheet), '--out', str(out_link)])
+                self.assertNotEqual(result.exception.code, 0)
+
 
 @unittest.skipUnless(os.environ.get('PAPERCRAFT_BROWSER_TESTS') == '1',
                      'set PAPERCRAFT_BROWSER_TESTS=1 with Chrome or Playwright Chromium installed')
@@ -445,6 +570,40 @@ class BrowserSecurityTests(unittest.TestCase):
         self.assertEqual(len(json.loads(clips['text'])), 15)
         self.assertEqual(records[-1]['omitted'], 0)
         self.assertEqual(records[-1]['truncated'], 0)
+
+    @unittest.skipUnless(shutil.which('ffmpeg'), 'FFmpeg is not installed')
+    def test_browser_rejects_malicious_page_audio_stem_before_ffmpeg(self):
+        requests = []
+
+        class External(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                requests.append(self.path)
+                self.send_response(200)
+                self.end_headers()
+
+            def log_message(self, *args):
+                pass
+
+        server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), External)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        origin = f'http://127.0.0.1:{server.server_port}'
+        (self.root / 'index.html').write_text(f"""<!doctype html><body><script>
+        window.__papercraft = {{
+          ready: true, buildMs: 1, pieces: 0, hasHero: false, frame: {{}},
+          restart() {{}}, step() {{}},
+          async renderAudio() {{
+            return {{ paperWavB64: btoa('#EXTM3U\\n#EXTINF:1,\\n{origin}/ssrf.ts\\n#EXT-X-ENDLIST\\n') }};
+          }}
+        }};
+        </script>""")
+        result = self.run_capture(['clip:timeline=0.1,10', '--audio', '--png-frames'])
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn('RIFF/WAVE', result.stdout)
+        self.assertEqual(requests, [])
+        self.assertFalse((self.out / 'clip.mp4').exists())
 
 
 if __name__ == '__main__':

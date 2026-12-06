@@ -17,7 +17,8 @@ Your prompt and your references decide the world: its palette, ground, buildings
 are one way to set the direction: a shot of a paper model can be the look target itself, while photos, sketches or a
 moodboard give the theme and the designs, which the agent rebuilds in paper. It uses an image generator only when
 you ask it to, and everything can be made in code. A gallery of five worlds from the source game, each with the
-prompt that made it, shows the range and the quality bar, never content to copy. The agent designs and writes its
+prompt that made it, shows the quality bar, and sixteen more frames (a reef, a station deck, a rainy city, an
+interior, a page UI, a figure sheet, ...) show how far the style reaches; none of it is content to copy. The agent designs and writes its
 own subject's pieces; the bundled code is plumbing (paper, cards, the layered print, hinges, light, lens, walking,
 life) plus worked examples from one countryside world.
 
@@ -51,36 +52,53 @@ skills/papercraft/
 |                            image-gen (optional references), sound, paper UI, three.js, 2D web, engines, process
 |-- assets/
 |   |-- lib/                 the plumbing, import as is:
-|   |                        paperkit-2d.js (paper sheets, cut outlines, the layered print, drawing-to-cut, 2D decks)
-|   |                        paperkit-3d.js (paper material, cards with thickness, hinges, the cross family,
-|   |                        fan pairs, box folds, prism folds on any plan,
-|   |                        platforms, PCSS soft shadows, macro lens)
-|   |                        paper-motion.js (latched paper spring, wind sway, fixed clock, walk field)
-|   |                        paper-sound.js (procedural paper foley, offline render)
-|   |                        paper-life.js (weather, flyers, smoke, cloud shadows, creatures with behaviours)
+|   |                        paperkit-2d.js (paper sheets, cut outlines, ngon/roundedRect/cloud, outline validation,
+|   |                        layered print, drawing-to-cut, 2D decks)
+|   |                        paperkit-3d.js (paper material, cards with thickness, laminated imageCard cutouts,
+|   |                        extrudedLayerStack reliefs, hinges, the cross family, fan pairs, box folds, prism folds
+|   |                        on any plan, platforms, PCSS soft shadows, macro lens)
+|   |                        paper-motion.js (latched paper spring, wind sway, fixed clock, walk field, glideSchedule,
+|   |                        polarCameraPos, checkContinuity with cuts and loop seams)
+|   |                        paper-sound.js (procedural paper foley, warm/crisp/soft presets, collector, WAV export)
+|   |                        paper-music.js (procedural felt-piano, wooden-hall reverb, harp & bells, live + offline)
+|   |                        paper-life.js (weather, flyers, smoke, bursts, cloud shadows, terrain-aware creatures)
 |   |-- examples/            worked examples to read, not parts to assemble: countryside.js (one world's pieces and
 |   |                        prints), built-ground.js (a bridge, stairs on stringers, a ramp, a masonry terrace, a
 |   |                        cottage)
-|   |-- templates/           popup-3d (three.js), popup-2d (Canvas 2D): the harness, with an example scene to replace;
-|   |                        popup-3d/structures.html: every structure type in plain placeholders
-|   |-- gallery/             five worlds from the source game (forest, desert, snow, spring, autumn): the quality bar
-|   |                        and the range, each paired with its prompt in references/gallery.md
+|   |-- templates/           popup-3d (three.js: a fixed harness; the hero is optional, and a film scripts its
+|   |                        rises, camera, light over time and score) and popup-2d (Canvas 2D: a walking hero's world), each with
+|   |                        an example scene to replace; popup-3d/structures.html: the hinged structure types in
+|   |                        plain placeholders
+|   |-- gallery/             five worlds from the source game (forest, desert, snow, spring, autumn): the quality
+|   |                        bar, each paired with its prompt in references/gallery.md; gallery/range/: sixteen
+|   |                        generated direction frames of other subjects and kinds of work in the same craft
+|   |-- vendor/three/        pinned Three.js r187 (`three.module.js`, `three.core.js`), MIT `LICENSE`, `SHA256SUMS`
 |   `-- lights.json          light presets by light condition (key, fill, shadow colour, haze)
-`-- scripts/                 capture.py (headless frames and MP4 clips at any format size, walks, build report),
-                             measure.py (look metrics),
-                             ab_sheet.py (blind A/B sheets), paper_textures.py
+|-- scripts/                 capture.py (headless frames and colour-checked MP4s at any format size, timeline=,
+|                            time= stills of a film, --audio mix, --loop, --verify-frames, walks, build report),
+|                            extract_cutouts.py (chroma-key cutout splitter and despill), measure.py (look metrics),
+|                            ab_sheet.py, paper_textures.py, output_paths.py
+`-- tests/                   test_security.py (security regression checks for capture, paths, diagnostics, media)
+tests/                       node tests/unit.mjs (the kit's engine-free parts); python tests/cutouts.py (the
+                             cutout splitter on drawn sheets with known answers); python tests/browser.py (the
+                             templates in a real browser: page errors, look gates, hero clipping, video frames
+                             and colour on both capture paths, a film's light, lamps and stills, audio levels;
+                             about three minutes)
 ```
 
 The templates are a fixed harness with a replaceable look: serve `skills/papercraft/assets/` over http
 (`python -m http.server --bind 127.0.0.1 --directory skills/papercraft/assets 8000`) and open
-`/templates/popup-3d/` or `/templates/popup-2d/` (`/templates/popup-3d/structures.html` shows every structure type).
-Both walk the hero with WASD / arrows (`?still` for the fixed overview). In your own project, copy `assets/lib/` and
-for 3D copy `assets/vendor/three/` with both modules and its license, then copy the template's harness (`harness.js` for 3D, `harness-2d.js` for 2D), write your own `scene.js`, and point
-`"papercraft/"` in the page's import map at the folder that holds `lib/`. For 3D, point `"three"` at the copied `three.module.js`. Add `?size=1080x1920` (or `?aspect=9:16`) to
-see another format. For review frames, `python skills/papercraft/scripts/capture.py <public-build-folder> overview
-"walk=x,z;x,z"` renders them headless (Playwright) and reports the build time, the slowest prints, whether the hero's
-cards cut into each other and any page error; `--size reel "clip:video=8,30"` renders a vertical clip and encodes the
-MP4. Capture requires Playwright 1.48+ and Chrome or Playwright Chromium, with a working browser sandbox.
+`/templates/popup-3d/` or `/templates/popup-2d/` (`/templates/popup-3d/structures.html` shows the hinged structure
+types). Both example scenes walk a hero with WASD / arrows (`?still` for the fixed overview); the 3D harness also
+runs with no hero (a diorama, a film), the 2D one needs one. In your own project, copy `assets/lib/` and
+for 3D copy `assets/vendor/three/` with both modules and its license, then copy the template's harness (`harness.js`
+for 3D, `harness-2d.js` for 2D), write your own `scene.js`, and point `"papercraft/"` in the page's import map at the
+folder that holds `lib/`. For 3D, point `"three"` at the copied `three.module.js`. Add `?size=1080x1920` (or
+`?aspect=9:16`) to see another format. For review frames, `python skills/papercraft/scripts/capture.py <public-build-folder> overview
+"walk=x,z;x,z"` renders them headless and reports the build time, the slowest prints, whether the hero's cards cut
+into each other and bounded page error samples; `--size reel "clip:timeline=8,30" --audio` renders a vertical clip
+with its sound and encodes the MP4. Capture requires Playwright 1.48+ and Chrome or Playwright Chromium with a
+working browser sandbox, plus ffmpeg for video.
 For an example, run `python skills/papercraft/scripts/capture.py skills/papercraft/assets overview --page templates/popup-2d/ --out ../review`.
 Serve only public build files, including any local fonts and media. Keep private material and review outputs outside
 that directory. For untrusted pages, run the capture under a disposable account or container without credentials,
@@ -106,7 +124,7 @@ python -m unittest discover -s skills/papercraft/tests -v
 ```
 
 To include browser isolation, retained error diagnostics, stalled-page cleanup and video-output checks, install Chrome or Playwright Chromium
-and set `PAPERCRAFT_BROWSER_TESTS=1` when running the same command. FFmpeg enables the local video-decoding check.
+and set `PAPERCRAFT_BROWSER_TESTS=1` when running the same command. FFmpeg enables the local video-decoding and audio-input checks.
 These checks use synthetic local fixtures; they do not prove OS-level network or resource isolation.
 See [SECURITY-AUDIT.md](SECURITY-AUDIT.md) for the original findings, implementation plan and acceptance status.
 
