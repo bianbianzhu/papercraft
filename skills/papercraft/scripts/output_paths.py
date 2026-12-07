@@ -1,5 +1,6 @@
 """Path checks shared by the local artwork exporters."""
 import os
+import re
 import stat
 import sys
 import unicodedata
@@ -24,6 +25,29 @@ def linked_path(path):
         return False
     return (stat.S_ISLNK(info.st_mode) or
             bool(getattr(info, 'st_file_attributes', 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT))
+
+
+def local_input_file(path):
+    """A caller-chosen local input: a regular file after resolving links. Never a URL, a UNC path, a FIFO or a device.
+
+    Every failure raises ValueError, so callers that catch ValueError need no change."""
+    text = str(path)
+    if (not text or '\x00' in text or text.startswith(('//', '\\', '/\\'))
+            or re.match(r'[A-Za-z][A-Za-z0-9+.-]*://', text)):
+        raise ValueError('input must be a local regular file')
+    try:
+        resolved = Path(text).resolve(strict=True)
+    except (OSError, RuntimeError) as exc:   # missing, a dangling link, a link loop
+        raise ValueError('input must be an existing local regular file') from exc
+    if str(resolved).startswith(('\\\\', '//')):   # a link to a UNC path: refuse before checking its type
+        raise ValueError('input must be a local regular file')
+    try:
+        regular = resolved.is_file()
+    except OSError as exc:   # e.g. a permission error while checking the type
+        raise ValueError('input must be a local regular file') from exc
+    if not regular:
+        raise ValueError('input must be a local regular file')
+    return resolved
 
 
 def output_directory(path):
