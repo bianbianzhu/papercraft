@@ -148,7 +148,7 @@ python scripts/capture.py <public-build-folder> rise:video=6,30 walk:video=8,30,
   59.94). Files land in `--out` as `<name>.mp4` (default `<public-build-folder>/frames/`, excluded from serving;
   `--out ../review` keeps review artifacts outside the build). `time=SEC[,FPS]` saves one PNG of the film at SEC
   seconds, stepped as the video steps (FPS default 30): a still per shot to review before any video is encoded.
-  Each clip runs up to 120 s at 1-120 fps, and a run holds up to 7200 frames (120 s at 60 fps): render a longer
+  Each clip runs up to 120 s at 1-120 fps (FROM and time= up to 3600 s), and a run holds up to 7200 frames (120 s at 60 fps): render a longer
   film in parts and join them with ffmpeg.
 - **Frames.** They go through Chrome's WebCodecs H.264 encoder on the GPU (60-200 fps instead of ~3), then ffmpeg
   writes the MP4 every platform takes: H.264 High, `yuv420p`, BT.709, `+faststart`. The first encoded frame is a

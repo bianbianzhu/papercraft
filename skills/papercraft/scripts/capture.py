@@ -57,7 +57,7 @@ into its start (render the score without its own fades too: references/sound.md)
 
 Limits per run (checked before the page is served, or the run stops when a budget is spent):
     each side up to 8192 px, and W x H x ss^2 up to 36 megapixels
-    video: 1-120 fps, each clip up to 120 s, even width and height
+    video: 1-120 fps, each clip up to 120 s (FROM / time= up to 3600 s), even width and height
     up to 7200 frames in all (e.g. 120 s at 60 fps), each still counting 1
     up to 8 GiB written (frames, the WebCodecs stream, audio stems, MP4s, stills)
     up to 30 minutes of wall clock
@@ -113,6 +113,8 @@ MAX_DISK_BYTES = 8 * 1024**3
 MAX_AUDIO_STEM_BYTES = 64 << 20
 MAX_VERIFY_FRAMES = 60
 MAX_FRAMES = 7200   # per run, every still counting 1: 120 s at 60 fps
+MAX_CLIP_SECONDS = 120
+MAX_START_SECONDS = 3600   # up to 1 hour into a film for FROM offsets and time= stills
 AUDIO_FORMAT_WHITELIST = 'wav,mp3,aac,flac,ogg,mov,matroska,webm,aiff,caf'
 
 
@@ -468,37 +470,37 @@ def plan(shot):
         return name or f'at-{x:g}_{z:g}', '', (x, z), 'at'
     if key == 'hold':
         keys, _, sec = arg.partition(',')
-        return name or 'hold', '', (keys.split('+'), number(sec or 1, 0, 120)), 'hold'
+        return name or 'hold', '', (keys.split('+'), number(sec or 1, 0, MAX_CLIP_SECONDS)), 'hold'
     if key == 'time':
         p = arg.split(',')
         if len(p) > 2:
             raise ValueError('too many time arguments')
-        sec = number(p[0] or 0, 0, 120) if p and p[0] else 0.0
+        sec = number(p[0] or 0, 0, MAX_START_SECONDS) if p and p[0] else 0.0
         fps = parse_fps(p[1] if len(p) > 1 else None)
         return name or f'time-{sec:g}', '', (sec, fps), 'time'
     if key == 'timeline':
         p = arg.split(',')
         if len(p) > 3:
             raise ValueError('too many timeline arguments')
-        sec = number(p[0] or 6, 0.001, 120) if p and p[0] else 6.0
+        sec = number(p[0] or 6, 0.001, MAX_CLIP_SECONDS) if p and p[0] else 6.0
         fps = parse_fps(p[1] if len(p) > 1 else None)
-        start = number(p[2], 0, 120) if len(p) > 2 and p[2] else 0.0
+        start = number(p[2], 0, MAX_START_SECONDS) if len(p) > 2 and p[2] else 0.0
         return name or 'timeline', '', (sec, fps, [], start, None), 'video'
     if key == 'video':
         p = arg.split(',')
         if len(p) > 4:
             raise ValueError('too many video arguments')
-        sec = number(p[0] or 4, 0.001, 120) if p and p[0] else 4.0
+        sec = number(p[0] or 4, 0.001, MAX_CLIP_SECONDS) if p and p[0] else 4.0
         fps = parse_fps(p[1] if len(p) > 1 else None)
         keys = p[2].split('+') if len(p) > 2 and p[2] and p[2] != '-' else []
-        start = number(p[3], 0, 120) if len(p) > 3 and p[3] else 0.0
+        start = number(p[3], 0, MAX_START_SECONDS) if len(p) > 3 and p[3] else 0.0
         return name or 'video', '', (sec, fps, keys, start, None), 'video'
     if key == 'route':
         head, *pts = arg.split(';')
         p = head.split(',')
-        sec = number(p[0] or 4, 0.001, 120) if p and p[0] else 4.0
+        sec = number(p[0] or 4, 0.001, MAX_CLIP_SECONDS) if p and p[0] else 4.0
         fps = parse_fps(p[1] if len(p) > 1 else None)
-        start = number(p[2], 0, 120) if len(p) > 2 and p[2] else 3.2
+        start = number(p[2], 0, MAX_START_SECONDS) if len(p) > 2 and p[2] else 3.2
         way = [coordinates(q, (2,)) for q in pts if q]
         if len(p) > 3 or not way:
             raise ValueError('route needs a timing header and waypoints')
@@ -513,7 +515,7 @@ def prep_wav(src, dst, start, sec, *, format_whitelist=AUDIO_FORMAT_WHITELIST, t
         raise RuntimeError('ffmpeg is not on PATH')
     safe_src = str(local_input_file(src))
     start_s = number(start, 0, 1e6)
-    sec_s = number(sec, 0.001, 120)
+    sec_s = number(sec, 0.001, MAX_CLIP_SECONDS)
     cmd = [exe, '-y', '-v', 'error', '-nostdin',
            '-protocol_whitelist', 'file', '-format_whitelist', format_whitelist,
            '-ss', f'{start_s:.3f}', '-t', f'{sec_s:.3f}', '-i', safe_src,
@@ -1021,6 +1023,7 @@ def main():
         frames = 0
         for name, _, payload, kind in plans:
             filename_stem(name)
+            output_file(out, name + ('.mp4' if kind == 'video' else '.png'))
             if kind == 'video':
                 sec, fps, *_ = payload
                 if not 1 <= fps <= 120 or W % 2 or H % 2:
@@ -1159,7 +1162,7 @@ def main():
                     fdir = None
                     colour, wi, hero_end = None, 0, None
                     why = ('--png-frames' if a.png_frames else '--safe draws over the canvas' if a.safe
-                           else '--ss above 1' if ss != 1 else 'an odd frame size' if (W % 2 or H % 2)
+                           else '--ss above 1' if ss != 1
                            else 'ffmpeg is not on PATH' if not have_ffmpeg else None)
                     if why is None:
                         # every uploaded byte is counted, also when the page throws mid-upload; the budget ends the run
@@ -1229,14 +1232,13 @@ def main():
                         if wi < len(way):
                             failed = True
 
-                    base_stem = name
-                    if ((out / base_stem).exists() or linked_path(out / base_stem)
-                            or (out / (base_stem + '.mp4')).exists() or linked_path(out / (base_stem + '.mp4'))):
-                        base_stem = f'{name}-{shot_stage.name}'
-                    filename_stem(base_stem)
                     frames_dest = None
                     if fdir is not None:
-                        frames_dest = out / base_stem
+                        frames_stem = name
+                        if (out / frames_stem).exists() or linked_path(out / frames_stem):
+                            frames_stem = f'{name}-{shot_stage.name}'
+                        filename_stem(frames_stem)
+                        frames_dest = out / frames_stem
                         fdir.rename(frames_dest)
 
                     if not have_ffmpeg:
@@ -1319,7 +1321,7 @@ def main():
                     disk_bytes += encoded.stat().st_size
                     if disk_bytes > MAX_DISK_BYTES:
                         raise SystemExit('capture exceeded the 8 GiB budget')
-                    mp4 = safe_replace_new(encoded, out, base_stem + '.mp4')
+                    mp4 = safe_replace_new(encoded, out, name + '.mp4')
                     pr = probe_mp4(mp4, timeout=remaining_timeout(deadline, 60))
                     if not (pr and pr['video']):
                         print(f'{name}: -> {mp4}  (ffprobe could not read it back)')
@@ -1337,7 +1339,7 @@ def main():
                         failed = True
                     if a.verify_frames > 0:
                         vpaths, disk_bytes, _ = extract_verify_frames(
-                            mp4, staging, out, f'{base_stem}_verify', a.verify_frames, pr['duration'],
+                            mp4, staging, out, f'{name}_verify', a.verify_frames, pr['duration'],
                             deadline=deadline, disk_bytes=disk_bytes)
                         print(f'  verify frames ({len(vpaths)}): ' + ', '.join(vp.name for vp in vpaths))
                     continue

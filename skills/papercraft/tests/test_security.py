@@ -403,12 +403,35 @@ class SecurityTests(unittest.TestCase):
         local = self.base / 'fixture.mp4'
         local.write_bytes(b'fixture')
         cases = [('https://example.invalid/a.mp4', '0'), ('//example.invalid/a.mp4', '0'),
+                 ('/\\example.invalid\\a.mp4', '0'), ('file:///etc/passwd', '0'),
                  (str(local), 'NaN'), (str(local), 'inf'), (str(local), '-1')]
         for path, at in cases:
             with self.subTest(path=path, at=at), mock.patch.object(measure.subprocess, 'run') as run:
                 with self.assertRaises(SystemExit):
                     measure.video_frame(path, at)
                 run.assert_not_called()
+
+    def test_measure_image_inputs_use_local_policy_and_handle_decompression_bombs(self):
+        img = self.base / 'sample.png'
+        Image.new('RGB', (16, 16), (120, 80, 40)).save(img)
+        loaded = measure.expand_inputs([str(img)], None)
+        self.assertEqual(len(loaded), 1)
+        self.assertEqual(loaded[0][1].size, (16, 16))
+        if os.name != 'nt':
+            link = self.base / 'sample_link.png'
+            link.symlink_to(img)
+            self.assertEqual(len(measure.expand_inputs([str(link)], None)), 1)
+            fifo = self.base / 'pipe.png'
+            os.mkfifo(fifo)
+            with self.assertRaises(SystemExit):
+                measure.expand_inputs([str(fifo)], None)
+        for bad in ['https://example.invalid/a.png', '//example.invalid/a.png', '/\\example.invalid\\a.png']:
+            with self.subTest(bad=bad), self.assertRaises(SystemExit):
+                measure.expand_inputs([bad], None)
+        with mock.patch.object(measure.Image, 'open', side_effect=Image.DecompressionBombError('too many pixels')):
+            with self.assertRaises(SystemExit) as result:
+                measure.expand_inputs([str(img)], None)
+            self.assertIn('cannot read', str(result.exception))
 
     @unittest.skipUnless(shutil.which('ffmpeg'), 'FFmpeg is not installed')
     def test_video_decodes_local_input_and_rejects_disguised_playlist(self):
@@ -592,12 +615,17 @@ class SecurityTests(unittest.TestCase):
         self.assertFalse(state['limit_exceeded'])
 
     def test_new_070_shot_and_cli_options_are_bounded(self):
-        for shot in ['time=NaN', 'time=121', 'time=-1', 'time=1,121', 'timeline=1,121',
-                     'timeline=1,NaN', 'timeline=121,30', 'timeline=1,30,121', 'timeline=1,30,0,extra']:
+        for shot in ['time=NaN', 'time=3601', 'time=-1', 'time=1,121', 'timeline=1,121',
+                     'timeline=1,NaN', 'timeline=121,30', 'timeline=1,30,3601', 'timeline=1,30,0,extra',
+                     'video=1,30,-,3601', 'route=1,30,3601;0,0']:
             with self.subTest(shot=shot), self.assertRaises(ValueError):
                 capture.plan(shot)
         self.assertEqual(capture.plan('shot:time=1.5,23.976'), ('shot', '', (1.5, 23.976), 'time'))
+        self.assertEqual(capture.plan('climax:time=150,30'), ('climax', '', (150.0, 30), 'time'))
         self.assertEqual(capture.plan('clip:timeline=2,29.97,0.5')[2:], ((2.0, 29.97, [], 0.5, None), 'video'))
+        self.assertEqual(capture.plan('part3:timeline=60,60,240')[2:], ((60.0, 60, [], 240.0, None), 'video'))
+        self.assertEqual(capture.plan('late:video=5,30,-,240')[2:], ((5.0, 30, [], 240.0, None), 'video'))
+        self.assertEqual(capture.plan('late:route=5,30,240;1,2')[2:], ((5.0, 30, [], 240.0, [[1.0, 2.0]]), 'video'))
 
         root = self.base / 'public'
         root.mkdir()
@@ -628,6 +656,22 @@ class SecurityTests(unittest.TestCase):
                 with self.assertRaises(ReachedServe):
                     capture.main()
             serve.assert_called_once()
+            # a symlinked still or MP4 destination is refused before serving without touching its target
+            out = self.base / 'out_symlink_check'
+            out.mkdir()
+            sentinel = self.base / 'sentinel.bin'
+            sentinel.write_bytes(b'untouched')
+            (out / 'clip.mp4').symlink_to(sentinel)
+            (out / 'overview.png').symlink_to(sentinel)
+            for shot in ('clip:timeline=1,10', 'overview'):
+                with self.subTest(symlink_shot=shot), \
+                        mock.patch.object(sys, 'argv', ['capture.py', str(root), shot, '--out', str(out)]), \
+                        mock.patch.object(capture, 'serve') as serve, contextlib.redirect_stderr(io.StringIO()):
+                    with self.assertRaises(SystemExit) as result:
+                        capture.main()
+                    self.assertEqual(result.exception.code, 2)
+                    serve.assert_not_called()
+            self.assertEqual(sentinel.read_bytes(), b'untouched')
 
     def test_decode_page_wav_and_prep_wav_reject_untrusted_payloads(self):
         import base64
@@ -712,7 +756,7 @@ class SecurityTests(unittest.TestCase):
 
     def test_scripts_import_under_isolated_mode(self):
         scripts = Path(capture.__file__).resolve().parent
-        for script in ['capture.py', 'extract_cutouts.py', 'paper_textures.py']:
+        for script in ['capture.py', 'extract_cutouts.py', 'measure.py', 'paper_textures.py']:
             with self.subTest(script=script):
                 result = subprocess.run([sys.executable, '-I', '-B', str(scripts / script), '--help'],
                                         capture_output=True, text=True, timeout=30, cwd=self.base)
@@ -789,10 +833,24 @@ class BrowserSecurityTests(unittest.TestCase):
         self.assertTrue((self.out / 'bridge.png').is_file())
         frame = self.out / 'clip/f_00000.png'
         original = frame.read_bytes()
+        mp4 = self.out / 'clip.mp4'
+        first_mtime = mp4.stat().st_mtime_ns if mp4.is_file() else None
         second = self.run_capture(['clip:video=0.1,10'])
         self.assertEqual(second.returncode, 0, second.stdout + second.stderr)
+        # PNG frame directories are preserved non-destructively; the MP4 is atomically replaced in place.
         self.assertEqual(frame.read_bytes(), original)
         self.assertEqual(len(list(self.out.glob('clip*/f_00000.png'))), 2)
+        if shutil.which('ffmpeg'):
+            self.assertEqual(list(self.out.glob('clip*.mp4')), [mp4])
+            self.assertGreaterEqual(mp4.stat().st_mtime_ns, first_mtime)
+            if os.name != 'nt':
+                sentinel = self.base / 'sentinel.mp4'
+                sentinel.write_bytes(b'untouched')
+                mp4.unlink()
+                mp4.symlink_to(sentinel)
+                blocked = self.run_capture(['clip:video=0.1,10'])
+                self.assertNotEqual(blocked.returncode, 0)
+                self.assertEqual(sentinel.read_bytes(), b'untouched')
         frames_only = self.run_capture(['frames-only:video=0.1,10'], PATH='')
         self.assertEqual(frames_only.returncode, 0, frames_only.stdout + frames_only.stderr)
         self.assertIn('ffmpeg is not on PATH', frames_only.stdout)

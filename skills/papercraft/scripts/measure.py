@@ -62,6 +62,13 @@ import os
 import shutil
 import subprocess
 import sys
+from pathlib import Path
+
+_SCRIPT_DIR = str(Path(__file__).resolve().parent)
+if _SCRIPT_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPT_DIR)
+
+from output_paths import local_input_file
 
 import numpy as np
 from PIL import Image
@@ -192,9 +199,10 @@ COMPACT = ['lumaP5', 'lumaP50', 'lumaP95', 'satMean', 'chromaP95', 'shadowHex', 
 # loading
 # ----------------------------------------------------------------------------------------------------------------
 def video_frame(path, at):
-    if path.startswith(('//', '\\')) or not os.path.isfile(path):
+    try:
+        safe_path = str(local_input_file(path))
+    except ValueError:
         sys.exit('measure.py: video input must be a local regular file')
-    path = os.path.abspath(path)
     try:
         seconds = float(at)
         if not math.isfinite(seconds) or seconds < 0:
@@ -203,16 +211,19 @@ def video_frame(path, at):
         sys.exit('measure.py: --at needs nonnegative finite seconds')
     exe = shutil.which('ffmpeg')
     if not exe:
-        sys.exit('measure.py: %s is a video; install ffmpeg (on PATH) or export a frame as PNG first' % path)
+        sys.exit('measure.py: %s is a video; install ffmpeg (on PATH) or export a frame as PNG first' % safe_path)
     cmd = [exe, '-v', 'error', '-nostdin', '-ss', str(seconds), '-protocol_whitelist', 'file',
-           '-format_whitelist', 'mov,matroska,webm,avi', '-i', path, '-frames:v', '1', '-f', 'image2pipe', '-vcodec', 'png', '-']
+           '-format_whitelist', 'mov,matroska,webm,avi', '-i', safe_path, '-frames:v', '1', '-f', 'image2pipe', '-vcodec', 'png', '-']
     try:
         out = subprocess.run(cmd, capture_output=True, timeout=60)
     except subprocess.TimeoutExpired:
         sys.exit('measure.py: video frame decoding exceeded 60 seconds')
     if out.returncode or not out.stdout:
-        sys.exit('measure.py: ffmpeg could not read a frame at %ss from %s: %s' % (at, path, ascii(out.stderr.decode(errors='replace')[:300])))
-    return Image.open(io.BytesIO(out.stdout))
+        sys.exit('measure.py: ffmpeg could not read a frame at %ss from %s: %s' % (at, safe_path, ascii(out.stderr.decode(errors='replace')[:300])))
+    try:
+        return Image.open(io.BytesIO(out.stdout))
+    except (OSError, ValueError, Image.DecompressionBombError) as exc:
+        sys.exit('measure.py: cannot decode frame at %ss from %s: %s' % (at, safe_path, exc))
 
 
 def to_rgb(im):
@@ -786,8 +797,12 @@ def expand_inputs(paths, at):
                 out.append(('%s@%ss' % (os.path.basename(p), t.strip()), video_frame(p, t.strip())))
         else:
             try:
-                out.append((os.path.basename(p), Image.open(p)))
-            except OSError as e:
+                safe_path = local_input_file(p)
+                with Image.open(safe_path) as opened:
+                    opened.load()
+                    im = opened.copy()
+                out.append((os.path.basename(p), im))
+            except (OSError, ValueError, Image.DecompressionBombError) as e:
                 raise SystemExit(f'measure.py: cannot read {p}: {e}')
     return out
 

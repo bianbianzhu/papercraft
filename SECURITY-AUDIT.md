@@ -107,8 +107,8 @@ Astra 对同一提交做了独立静态复核。建议给渲染提供可校验�
 
 ### 输出覆盖规则
 
-- **不覆盖、不删除的输出：** 视频 MP4、PNG 帧目录和验证帧目录。目标名已存在或是链接时，另起新名（`<名称>-<随机后缀>`），旧文件原样保留。
-- **原子替换的输出：** 静态截图和 `extract_cutouts.py` 的输出先暂存，再原子替换同名普通文件；目标是符号链接时拒绝。
+- **不覆盖、不删除的输出：** PNG 帧目录和验证帧目录。目录名已存在或是链接时，另起新名（`<名称>-<随机后缀>`），旧目录原样保留。
+- **原子替换的输出：** 静态截图、视频 MP4、`paper_textures.py` 和 `extract_cutouts.py` 的输出先暂存，再原子替换同名普通文件；目标是符号链接或非普通文件时拒绝（`capture.py` 会在启动服务前先做一次校验，并在替换前再次校验）。
 
 ### 本轮决策
 
@@ -118,7 +118,7 @@ Astra 对同一提交做了独立静态复核。建议给渲染提供可校验�
 | D2 | 每次运行的总帧数 | 3600 → 7200（`capture.py` 常量 `MAX_FRAMES`），以 C0 完成为前提；单段仍 ≤120 秒、≤120 fps。60 fps 下一次运行最多 2 分钟，30 fps 下最多 4 分钟（分多段）。 | 让 60 fps 的单段可以录满 120 秒。资源兜底是 8 GiB 写盘预算（C0 修好后才真正有效）、30 分钟墙钟时限和监督进程；PNG 路径请求 7200 帧时会先撞上时限或预算。用户已确认。 |
 | D3 | 输入文件的符号链接 | 放宽：输入解析后必须是本地普通文件，解析结果不能落到 UNC 路径；输出端检查保持严格。 | 拒绝输入路径中的链接没有安全收益，还会误拒正常输入；FIFO、设备和解析到 UNC 的路径改为明确拒绝。 |
 
-全部上限已写进文档，数字以 `capture.py` 的常量为准：单边 ≤8192 px，W×H×ss² ≤36 MP；视频 1–120 fps，单段 ≤120 秒，宽高为偶数；每次运行 ≤7200 帧，每张静帧计 1 帧；写盘 ≤8 GiB；墙钟 ≤30 分钟；`--verify-frames` ≤60；页面音频单轨 ≤64 MiB。这些数字写在 `capture.py --help`、SKILL.md 第 8 节、README 和 `references/formats.md` 第 7 节。
+全部上限已写进文档，数字以 `capture.py` 的常量为准：单边 ≤8192 px，W×H×ss² ≤36 MP；视频 1–120 fps，单段 ≤120 秒（`FROM` 起点偏移与 `time=` 静帧时间点 ≤3600 秒），宽高为偶数；每次运行 ≤7200 帧，每张静帧计 1 帧；写盘 ≤8 GiB；墙钟 ≤30 分钟；`--verify-frames` ≤60；页面音频单轨 ≤64 MiB。这些数字写在 `capture.py --help`、SKILL.md 第 8 节、README 和 `references/formats.md` 第 7 节。
 
 ### 本轮已执行的验收
 
@@ -126,7 +126,7 @@ Astra 对同一提交做了独立静态复核。建议给渲染提供可校验�
 
 | 命令 | 结果 |
 |---|---|
-| `PAPERCRAFT_BROWSER_TESTS=1 python -m unittest discover -s skills/papercraft/tests -v` | `Ran 30 tests`，`OK (skipped=3)`。3 个 skip 都是对照组子测试，见下一段。 |
+| `PAPERCRAFT_BROWSER_TESTS=1 python -m unittest discover -s skills/papercraft/tests -v` | `Ran 31 tests`，`OK (skipped=3)`。3 个 skip 都是对照组子测试，见下一段。 |
 | `python -I -B tests/browser.py` | `browser: 34/34 checks passed` |
 | `python -I -B tests/cutouts.py` | `cutouts: 28/28 checks passed` |
 | `node tests/unit.mjs` | `ALL 17 UNIT TESTS PASSED!` |
@@ -143,7 +143,7 @@ Astra 对同一提交做了独立静态复核。建议给渲染提供可校验�
 
 - **C1 不是硬边界。** C1 运行在页面主世界，Playwright 自身的参数重建和结果序列化也在页面里执行。已实测：Playwright 在页面内用普通赋值重建 `evaluate` 的参数对象，页面在 `Object.prototype` 上定义 `limit` 访问器，就能改写经参数传入的上限。评审中发现这一点后，C1 和诊断文本截断的上限都改为以整数写进脚本。T6 覆盖了针对 C1 的这种篡改。诊断文本截断那两处还要调用页面的 `JSON.stringify` 和 `String.prototype.slice`，所以页面内只保留类型为字符串、长度不超过上限的截断结果，否则丢弃并标为截断，返回对象用 `__proto__: null`；测试覆盖了页面改写这两个函数的情况。Python 侧另有截断。对象字面量不触发 `Object.prototype` 上的 setter，`__proto__: null` 对象能正常序列化。结果序列化能否完全抵御原型污染仍未验证。页面若在 `Object.prototype` 上定义返回函数的 `then` getter（使所有对象都成为 thenable），实测 `renderAudio` 调用 30 秒内未返回，由 30 分钟监督兜底。
 - **其他返回值在页面内未限长。** `walkPath`、`place`、`cards` 等 `pg.evaluate` 的返回值，以及 WebCodecs 回退原因中的标签名，传输时都没有在页面内限长；打印和日志仍有限长。
-- **输入端允许符号链接。** 调用方不应把不可信目录里的符号链接直接当作 CLI 输入。本工具不防御并发的本地替换（TOCTOU），与原审计的威胁模型一致。`measure.py` 的输入校验本轮未改：视频输入只做前缀检查和 `os.path.isfile`，图片输入不做检查。
+- **输入端允许符号链接。** 调用方不应把不可信目录里的符号链接直接当作 CLI 输入。本工具不防御并发的本地替换（TOCTOU），与原审计的威胁模型一致。`capture.py`、`extract_cutouts.py` 和 `measure.py` 均共用 `output_paths.local_input_file()` 校验本地常规文件，`extract_cutouts.py` 与 `measure.py` 均捕获 `DecompressionBombError`。
 - **本机 ffmpeg 的风险。** 恶意 H.264 字节流仍由本机 ffmpeg 解码，需要隔离环境，并及时更新 ffmpeg。载体测试只证明上述两类载体被拦截，不证明 ffmpeg 在所有格式下都不会外联。
 - **编码超时。** 4K、60 fps、120 秒的单段用 CPU 软编码时，可能触及单段 600 秒的编码超时。
 - **未实测的环境。** Windows 和 Playwright 自带的 Chromium 未实测。不可信页面仍需 OS 级出站隔离和资源配额。
