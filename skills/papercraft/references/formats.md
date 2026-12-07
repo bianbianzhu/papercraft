@@ -138,26 +138,30 @@ buttons):
 ## 7. Video export
 
 ```text
-python scripts/capture.py <project> clip:timeline=10,60 --size reel --audio --verify-frames 4
-python scripts/capture.py <project> rise:video=6,30 walk:video=8,30,ArrowLeft+ArrowUp --size reel --audio
+python scripts/capture.py <public-build-folder> clip:timeline=10,60 --size reel --audio --verify-frames 4
+python scripts/capture.py <public-build-folder> rise:video=6,30 walk:video=8,30,ArrowLeft+ArrowUp --size reel --audio
 ```
 
 - **Shots.** `timeline=SEC[,FPS[,FROM]]` records a scripted film, a scrolling world or any scene without a hero on
   the fixed clock (`motion.md` section 11); `video=SEC[,FPS[,KEYS[,FROM]]]` records from the restart, holding the
   keys; `route=SEC,FPS[,FROM];X,Z;X,Z;...` walks the hero through waypoints. FPS may be fractional (23.976, 29.97,
-  59.94). Files land in `<project>/frames/<name>.mp4`. `time=SEC[,FPS]` saves one PNG of the film at SEC seconds,
-  stepped as the video steps (FPS default 30): a still per shot to review before any video is encoded.
+  59.94). Files land in `--out` as `<name>.mp4` (default `<public-build-folder>/frames/`, excluded from serving;
+  `--out ../review` keeps review artifacts outside the build). `time=SEC[,FPS]` saves one PNG of the film at SEC
+  seconds, stepped as the video steps (FPS default 30): a still per shot to review before any video is encoded.
+  Each clip runs up to 120 s at 1-120 fps, and a run holds up to 7200 frames (120 s at 60 fps): render a longer
+  film in parts and join them with ffmpeg.
 - **Frames.** They go through Chrome's WebCodecs H.264 encoder on the GPU (60-200 fps instead of ~3), then ffmpeg
   writes the MP4 every platform takes: H.264 High, `yuv420p`, BT.709, `+faststart`. The first encoded frame is a
   set of colour patches, read back to learn which range and matrix this encoder wrote (they differ by machine and
   are not tagged; without the check blacks crush and colours shift).
 - **Lossless frames.** `--png-frames` records PNG screenshots instead (slower: use it for a master). The script
-  falls back to them by itself with `--safe`, `--ss` above 1, an odd frame size, HTML drawn over the canvas (the
-  fast path records the canvas alone), no WebCodecs, an encoder failure or a failed colour check.
+  falls back to them by itself with `--safe`, `--ss` above 1, HTML drawn over the canvas (the fast path records the
+  canvas alone), no WebCodecs, an encoder failure or a failed colour check.
 - **Sound (`--audio`).** The page's hook renders the stems (`renderAudio(seconds, { from })`: the paper sounds the
-  harness logged and, with `H.setMusicRenderer`, the score); `--paper-wav` / `--music-wav` replace them with files
-  of any format ffmpeg reads, cut to the clip. With music, the paper peak is set `--paper-ratio` dB (default 18)
-  under the music peak and the mix is brought to `--lufs` (default -16) by one gain; nothing is compressed. Without
+  harness logged and, with `H.setMusicRenderer`, the score); `--paper-wav` / `--music-wav` replace them with local
+  audio files (WAV, MP3, AAC, FLAC, Ogg, AIFF/CAF, or audio in MOV/MKV/WebM), cut to the clip. With music, the
+  paper peak is set `--paper-ratio` dB (default 18) under the music peak and the mix is brought to `--lufs`
+  (default -16) by one gain; nothing is compressed. Without
   music the paper keeps the kit's own quiet level (`--paper-gain DB` adds gain): paper is never normalised. The
   mix is 48 kHz stereo AAC at 192 kbps (`sound.md` section 9). The music fades out over the clip's last second or
   less; `--loop` leaves it unfaded, for a film whose end runs into its start.

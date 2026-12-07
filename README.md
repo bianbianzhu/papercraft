@@ -105,6 +105,8 @@ that directory. For untrusted pages, run the capture under a disposable account 
 with outbound traffic denied at the OS or network layer and resource quotas applied.
 Capture is supervised by a separate process with a 30-minute wall-clock limit, including stalled page execution
 and encoding, followed by bounded cleanup of the worker and its subprocesses.
+Each run is also bounded: sides up to 8192 px and W x H x ss^2 up to 36 megapixels, video at 1-120 fps with clips
+up to 120 s, 7200 frames and 8 GiB written per run; `capture.py --help` lists every limit.
 
 Capture prints bounded diagnostic summaries and the path to a private `diagnostics-*.jsonl` file in the output
 directory. The file retains console messages, page-error stacks and scene diagnostics with shot identifiers;

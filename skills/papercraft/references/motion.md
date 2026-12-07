@@ -480,8 +480,8 @@ lens eases from the overview's `focus` to him over ~0.6 s.
 ## 11. Animation and video (non-interactive)
 
 Frame size, aspect (a 9:16 Reel, a square post, 4K), safe areas and the MP4 every platform takes: `formats.md`.
-`scripts/capture.py <project> clip:timeline=10,60 --size reel --audio --verify-frames 4` steps the fixed clock,
-records every frame, mixes the paper sounds with the score and checks the MP4.
+`scripts/capture.py <public-build-folder> clip:timeline=10,60 --size reel --audio --verify-frames 4` steps the
+fixed clock, records every frame, mixes the paper sounds with the score and checks the MP4.
 
 **Film wiring (3D harness).** A film, a world you scroll through or a product reveal is the same scene with three
 things scripted: when pieces rise, where the camera is, and the score. It needs no hero (skip `setHero()`). The 2D
@@ -563,8 +563,8 @@ called it "slow motion"; the next moved in every shot and was accepted.
   `moods`, `'day'` for the light the world was built with, or mood objects): key, fill, sky, shadow colour, lit
   panes, lamps, haze and grade together, colours mixed in linear light. Call it from the controller or a step hook
   with an eased `k`; `H.lampLights` holds the lamps, to bring them on one by one.
-- **A still at a film time.** `capture.py <project> shot3:time=15.5` is the film's frame at 15.5 s, with cues, camera
-  and light where the video has them. One still per shot is a film's review set.
+- **A still at a film time.** `capture.py <public-build-folder> shot3:time=15.5` is the film's frame at 15.5 s,
+  with cues, camera and light where the video has them. One still per shot is a film's review set.
 - **A loop** (the last frame runs into the first). Make every motion a function of the loop time (`t mod L`), not of
   state stepped from `restart()`: the kit's springs and `paper-life` start from rest and do not return to it by
   themselves, and `windSway` does not repeat every L, so pose them from the loop time or keep them still across the

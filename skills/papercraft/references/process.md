@@ -234,17 +234,19 @@ Nothing can be compared, measured or reverted if two runs differ.
   prints, shadows and colour by eye and ignore printDetail, barePct, localContrast, flatPct and the focus gates.
 - **Stills:** load the page with `?capture`, wait for `ready`, `restart(); step(T)`, then grab right after the render
   (fresh drawing buffer): `canvas.toDataURL()` in the same task as `step()`, or a headless browser screenshot. Fail
-  the capture on a console error or a black frame; run it after every change. `scripts/capture.py <project>
-  [shots]` does all of it for both templates (serves the folder, headless Chrome with the GPU, named shots:
-  overview, midrise, look=, walk=, at=, hold= and the video shots; on the 3D harness also test, key, mood=, spot=)
-  and prints the build time, the slowest prints, the hero's clipping check and every page error. It exits non-zero
-  on a page error, a clipping hero, a walk that does not arrive or a video whose frames do not add up (a hand-rolled
-  capture of one tester hid a page error and cost it a round).
+  the capture on a console error or a black frame; run it after every change.
+  `scripts/capture.py <public-build-folder> [shots]` does all of it for both templates (serves the public build
+  folder, headless Chrome with the GPU, named shots: overview, midrise, look=, walk=, at=, hold= and the video shots;
+  on the 3D harness also test, key, mood=, spot=) and prints the build time, the slowest prints, the hero's clipping
+  check and page error counts and samples (details in the private diagnostics file). It exits non-zero on a page
+  error, a clipping hero, a walk that does not arrive or a video whose frames do not add up (a hand-rolled capture of
+  one tester hid a page error and cost it a round).
 - **Motion:** trigger-aligned contact sheets (e.g. 48 frames at 30 fps from the first fold event) let critics judge
   motion from a still.
 - **Video:** frame-stepped at exactly the output rate (frame i at t = i / fps), never screen-recorded, with the
-  sound rendered offline from the recorded event timeline and muxed: `capture.py <project> clip:timeline=10,60
-  --audio --verify-frames 4` does both and saves frames of the finished MP4 to look at (`formats.md` section 7).
+  sound rendered offline from the recorded event timeline and muxed:
+  `capture.py <public-build-folder> clip:timeline=10,60 --audio --verify-frames 4` does both and saves frames of
+  the finished MP4 to look at (`formats.md` section 7).
   Check a longer film with a 1-frame-per-second contact sheet (60 = the fps)
   (`ffmpeg -i out.mp4 -vf "select='not(mod(n\,60))',scale=640:-1,tile=3x2" -frames:v 1 sheet.png`), and the
   loudness of a mix with music, around -16 LUFS (`ffmpeg -i out.mp4 -af loudnorm=print_format=json -f null -`;

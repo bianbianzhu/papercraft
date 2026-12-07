@@ -18,7 +18,6 @@ pieces do not use: a pink piece on magenta cannot be told from its backdrop.
 """
 import argparse
 import math
-import os
 import re
 import sys
 import tempfile
@@ -28,7 +27,7 @@ _SCRIPT_DIR = str(Path(__file__).resolve().parent)
 if _SCRIPT_DIR not in sys.path:
     sys.path.insert(0, _SCRIPT_DIR)
 
-from output_paths import filename_stem, linked_path, output_directory, output_file
+from output_paths import filename_stem, local_input_file, output_directory, output_file
 
 try:
     import numpy as np
@@ -306,19 +305,6 @@ def write_sheet_preview(cutouts, out_path):
     canvas.convert('RGB').save(out_path)
 
 
-def local_image_file(path_str):
-    if not path_str or str(path_str).startswith(('//', '\\')):
-        raise ValueError('input must be a local regular file')
-    path = Path(os.path.abspath(path_str))
-    if sys.platform == 'darwin' and len(path.parts) > 1 and path.parts[1] in ('tmp', 'var'):
-        alias = Path('/') / path.parts[1]
-        if alias.resolve() == Path('/private') / path.parts[1]:
-            path = alias.resolve().joinpath(*path.parts[2:])
-    if any(linked_path(part) for part in (path, *path.parents)) or not path.is_file():
-        raise ValueError('input must be a local regular file without symbolic links')
-    return path.resolve(strict=True)
-
-
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('input', help='the sheet, or one piece on a backdrop (PNG/JPG/WEBP)')
@@ -348,7 +334,7 @@ def main(argv=None):
     if len({n.lower() for n in names}) != len(names):
         sys.exit(f'{ME}: --names repeats a name; each piece needs its own')
     try:
-        input_path = local_image_file(a.input)
+        input_path = local_input_file(a.input)
         with Image.open(input_path) as opened:
             if max(opened.size) > MAX_SIDE or opened.size[0] * opened.size[1] > MAX_PIXELS:
                 sys.exit(f'{ME}: input image exceeds the {MAX_SIDE}-side or {MAX_PIXELS}-pixel limit')

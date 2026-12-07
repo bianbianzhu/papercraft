@@ -336,8 +336,9 @@ Composition recipe:
   AudioBuffer), so the last bar's reverb tail lies over the first bar. Export with `capture.py --audio --loop` (no
   fade at the end).
 - **Stems and the automatic mix (`capture.py --audio`):** it asks the page for both stems (the logged paper sounds;
-  the score, if the scene set `H.setMusicRenderer`), or takes yours (`--paper-wav`, `--music-wav`: any format ffmpeg
-  reads, trimmed to the clip), and prints each stem's peak, RMS and the share of its energy under 1.5 kHz.
+  the score, if the scene set `H.setMusicRenderer`), or takes yours (`--paper-wav`, `--music-wav`: local audio
+  files in WAV, MP3, AAC, FLAC, Ogg, AIFF/CAF, or audio in MOV/MKV/WebM, trimmed to the clip), and prints each
+  stem's peak, RMS and the share of its energy under 1.5 kHz.
   - With music: the paper is set `--paper-ratio` dB (default 18; the approved range is 16-20) under the music's
     peak, and the mix is brought to `--lufs` (default -16; pass -14 for a music-only Reel) by one linear gain.
   - Without music: the paper keeps the kit's own quiet level. It is never normalised up (`--paper-gain DB` adds gain

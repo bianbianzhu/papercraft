@@ -81,3 +81,69 @@ Astra 对同一提交做了独立静态复核。建议给渲染提供可校验�
 按本次修复范围，Windows（包括 ANGLE 和进程树终止）不纳入实施与验收，不再作为待办或完成条件；保留现有兼容实现。这一范围约定取代原始计划中的 Windows 实测要求。
 
 备用 Playwright Chromium 尚未实测；未验证实际容器/账户隔离、环境级出站拒绝及 CPU/GPU/内存配额，也未执行不受信任的真实攻击素材。相同输入在其他浏览器和 GPU 上的视觉一致性仍需单独验收。
+
+## 0.7.0 合并增量（2026-12-07）
+
+本节记录上游 0.7.0 并入本地加固分支后的安全增量，不改动以上各节。行号和函数名以本节写成时的工作区为准。
+
+### 合并来源与提交分工
+
+- 上游 `30e9aaf`（papercraft 0.7.0）并入本地 `60f861c`（含 `7cdc1f3` 加固补丁），合并提交为 `bd2e223`。
+- 提交 1（`bd2e223`）只含合并本身：解决冲突，以及合并时顺带补上的上游新代码安全缺口。
+- 提交 2 是一个普通提交，含本节所列的后续修改：C0 磁盘预算记账、C1 页面内检查音频、C2 统一输入文件校验、C3 帧数上限，以及文档和测试。策略调整（C2、C3）与本轮修复可以单独审阅。
+
+### 上游新增攻击面与修复
+
+| 位置 | 风险 | 修复 | 剩余边界 |
+|---|---|---|---|
+| `capture.py` `--audio`：页面 `renderAudio()` 返回的音频进入本机 ffmpeg | 不可信页面可返回伪装成 WAV 的 HLS 播放列表或 ffconcat，也可返回超大字符串。这些内容会在浏览器沙箱外触发 ffmpeg 外联、读取本机文件，或耗尽内存和磁盘。 | 合并时加入 `decode_page_wav()`：先查类型和长度（单轨 ≤64 MiB），再严格解码 base64，校验 `RIFF....WAVE` 头，并计入磁盘预算。ffmpeg 使用 `-nostdin -protocol_whitelist file -format_whitelist wav` 并设超时。本轮 C1 在页面内先查类型和长度（上限以 Python 整数写进脚本，不经参数传入），只回传字符串，或 `{tooLarge}` / `{invalidType}` 标记（对象字面量，`__proto__: null`）。超限或类型不对时该镜头失败，不调用 ffmpeg。`decode_page_wav()` 原有检查全部保留。 | C1 运行在页面主世界，属于纵深防御，不是硬边界；硬边界仍是 Python 侧检查。 |
+| `capture.py` `--paper-wav` / `--music-wav` | 上游只检查 `os.path.isfile`，可传入 UNC 路径或伪装成音频的播放列表。 | 合并时：拒绝 URL、UNC 和非普通文件；ffmpeg 加音频格式白名单（WAV、MP3、AAC、FLAC、Ogg、AIFF/CAF、MOV/MKV/WebM 中的音频）和超时。本轮 C2：`output_paths.local_input_file()` 统一校验，`capture.py` 和 `extract_cutouts.py` 共用。输入解析符号链接后必须是本地普通文件；URL、UNC（含解析结果）、FIFO、设备、目录、悬空链接和链接循环都拒绝，所有失败都抛 `ValueError`。 | 输入端允许符号链接（D3）。 |
+| 新增的 ffmpeg/ffprobe 调用：`detect_colour`、`loudness`、`probe_mp4`、`encode_mp4`、`extract_verify_frames`、`prep_wav` | 没有白名单、`-nostdin` 和超时，其中两处直接处理页面上传的 H.264。 | 每处按输入加 `-protocol_whitelist file` 和最小的 `-format_whitelist`（`h264`、`image2`、`wav`、`mov` 或音频白名单），5 处 ffmpeg 调用加 `-nostdin`（`probe_mp4` 调用的是 ffprobe，没有这个选项）；超时受 30 分钟总时限约束；只有 `prep_wav` 和 `encode_mp4` 打印 ffmpeg 的 stderr，打印前截断并经 `display()` 转义。 | 恶意 H.264 字节流仍由本机 ffmpeg 解码。 |
+| WebCodecs 上传接口（`serve()` 的 `do_POST`） | 上游缺 Host/Origin 校验、token 和磁盘预算，页面可循环上传填满磁盘。 | 合并时：校验 Host 和 Origin；每段录制轮换 128 位 token，结束即作废；30 秒读超时；核对 `Content-Length`；在锁内检查预算，超限返回 413。本轮 C0 修两个记账缺口。一是 `run_webcodecs()` 在 `finally` 中把已上传字节计入总预算，页面中途抛错也照算，超限即终止整次运行；其他失败先删除残留的 `raw.h264`，再回退到 PNG。二是 `prep_wav()` 的产物计入预算，每个视频镜头结束时删除该镜头的暂存目录。 | 预算按写入量计，回退时删除的流也计入。 |
+| 新镜头（`time=`、`timeline=`）、新 CLI 参数和 `--hook` | `NaN`、`inf`、负值或 240 fps 可进入计算和 ffmpeg 滤镜；`--hook` 经字符串拼进 JS。 | 数值一律经 `number()` / `parse_fps()` 检查为有限值和范围内的值；`--hook` 限为不超过 128 字符的 JS 标识符；`pg.evaluate` 的数据一律结构化传参，不把页面或用户提供的值拼进脚本；脚本里只嵌入 Python 端生成的整数上限（C1 的音频上限和诊断文本的截断长度），避免页面改写参数。 | 无。 |
+| 页面文本输出 | 新增路径直接打印页面文本，没有限长和转义。 | 回退原因、异常、路线终点和网络错误一律经 `display()` 转义、截断并标注不可信，完整内容写入私有 `diagnostics-*.jsonl`。本轮把 WebCodecs 回退原因中的 `el.id` 在页面内截到 64 字符。 | 见下文"剩余边界"。 |
+| `extract_cutouts.py` | 上游缺输出目录和目标文件的符号链接检查，没有原子暂存和资源上限。 | 复用 `output_paths`；`--pad`、`--despill`、`--tol`、`--min-area` 设上限；输入限单边 ≤16384、≤64M 像素，切片 ≤256 个；捕获 `DecompressionBombError`；先暂存，确认所有目标都不是链接后再原子替换。 | 无。 |
+| 测试页与测试脚本 | 测试页从 CDN 加载 three.js；film 测试把含 `.git` 的仓库根作为服务根；`python -I` 下 `import output_paths` 失败。 | 测试页改用本地 vendor；测试把所需文件复制到不含 `.git` 的临时公开构建目录；三个脚本把自身所在目录（不含 cwd 和 `PYTHONPATH`）加入 `sys.path`。 | 无。 |
+
+### 输出覆盖规则
+
+- **不覆盖、不删除的输出：** 视频 MP4、PNG 帧目录和验证帧目录。目标名已存在或是链接时，另起新名（`<名称>-<随机后缀>`），旧文件原样保留。
+- **原子替换的输出：** 静态截图和 `extract_cutouts.py` 的输出先暂存，再原子替换同名普通文件；目标是符号链接时拒绝。
+
+### 本轮决策
+
+| # | 议题 | 决定 | 理由 |
+|---|---|---|---|
+| D1 | 帧率上限 | 保持 1–120 fps（上游为 1–240）。 | 已覆盖 23.976、29.97、59.94、120 等标准帧率；240 fps 会使帧预算和编码时长翻倍。用户已确认。 |
+| D2 | 每次运行的总帧数 | 3600 → 7200（`capture.py` 常量 `MAX_FRAMES`），以 C0 完成为前提；单段仍 ≤120 秒、≤120 fps。60 fps 下一次运行最多 2 分钟，30 fps 下最多 4 分钟（分多段）。 | 让 60 fps 的单段可以录满 120 秒。资源兜底是 8 GiB 写盘预算（C0 修好后才真正有效）、30 分钟墙钟时限和监督进程；PNG 路径请求 7200 帧时会先撞上时限或预算。用户已确认。 |
+| D3 | 输入文件的符号链接 | 放宽：输入解析后必须是本地普通文件，解析结果不能落到 UNC 路径；输出端检查保持严格。 | 拒绝输入路径中的链接没有安全收益，还会误拒正常输入；FIFO、设备和解析到 UNC 的路径改为明确拒绝。 |
+
+全部上限已写进文档，数字以 `capture.py` 的常量为准：单边 ≤8192 px，W×H×ss² ≤36 MP；视频 1–120 fps，单段 ≤120 秒，宽高为偶数；每次运行 ≤7200 帧，每张静帧计 1 帧；写盘 ≤8 GiB；墙钟 ≤30 分钟；`--verify-frames` ≤60；页面音频单轨 ≤64 MiB。这些数字写在 `capture.py --help`、SKILL.md 第 8 节、README 和 `references/formats.md` 第 7 节。
+
+### 本轮已执行的验收
+
+环境：macOS，Python 3.12.13（`uv run --offline --python 3.12 --with numpy --with pillow --with playwright`），本机 Google Chrome，ffmpeg 9.0.2，Node 24。
+
+| 命令 | 结果 |
+|---|---|
+| `PAPERCRAFT_BROWSER_TESTS=1 python -m unittest discover -s skills/papercraft/tests -v` | `Ran 30 tests`，`OK (skipped=3)`。3 个 skip 都是对照组子测试，见下一段。 |
+| `python -I -B tests/browser.py` | `browser: 34/34 checks passed` |
+| `python -I -B tests/cutouts.py` | `cutouts: 28/28 checks passed` |
+| `node tests/unit.mjs` | `ALL 17 UNIT TESTS PASSED!` |
+| A 节的三条 `git grep` 验收（旧的构建目录写法、旧的音频格式说法、旧的页面错误说法） | 均无结果 |
+| 冲突标记扫描；`vendor/three` 下 `shasum -a 256 -c SHA256SUMS` | 无冲突标记；`three.module.js`、`three.core.js`、`LICENSE` 均为 OK |
+
+载体测试（T5、T8）的结果：每个载体先断言被拒绝，再用不加白名单的 ffmpeg 跑一遍对照组。对照组无法复现时，子测试记为 skip，不算通过。本机结果如下：
+
+- **`prep_wav` 的 ffconcat 载体：** 对照组能读出 `secret.wav`，实验组被拒绝。同一测试在去掉 `-format_whitelist` 后会失败，证明它检查的是白名单。
+- **HLS 载体（`prep_wav` 和 `measure.py`）：** 对照组无法复现。ffmpeg 9.0.2 打开本地播放列表时，默认嵌套协议白名单为 `file,crypto,data`，已拒绝 http 分片，日志为 `Protocol 'http' not on whitelist 'file,crypto,data'!`。
+- **`measure.py` 的 ffconcat 载体：** 对照组无法复现。对照组与 `measure.py` 一样在 `-i` 前加 `-ss`，本机 concat 因此不出帧（`exit code 0, no output file`）。
+
+### 剩余边界
+
+- **C1 不是硬边界。** C1 运行在页面主世界，Playwright 自身的参数重建和结果序列化也在页面里执行。已实测：Playwright 在页面内用普通赋值重建 `evaluate` 的参数对象，页面在 `Object.prototype` 上定义 `limit` 访问器，就能改写经参数传入的上限。评审中发现这一点后，C1 和诊断文本截断的上限都改为以整数写进脚本。T6 覆盖了针对 C1 的这种篡改。诊断文本截断那两处还要调用页面的 `JSON.stringify` 和 `String.prototype.slice`，所以页面内只保留类型为字符串、长度不超过上限的截断结果，否则丢弃并标为截断，返回对象用 `__proto__: null`；测试覆盖了页面改写这两个函数的情况。Python 侧另有截断。对象字面量不触发 `Object.prototype` 上的 setter，`__proto__: null` 对象能正常序列化。结果序列化能否完全抵御原型污染仍未验证。页面若在 `Object.prototype` 上定义返回函数的 `then` getter（使所有对象都成为 thenable），实测 `renderAudio` 调用 30 秒内未返回，由 30 分钟监督兜底。
+- **其他返回值在页面内未限长。** `walkPath`、`place`、`cards` 等 `pg.evaluate` 的返回值，以及 WebCodecs 回退原因中的标签名，传输时都没有在页面内限长；打印和日志仍有限长。
+- **输入端允许符号链接。** 调用方不应把不可信目录里的符号链接直接当作 CLI 输入。本工具不防御并发的本地替换（TOCTOU），与原审计的威胁模型一致。`measure.py` 的输入校验本轮未改：视频输入只做前缀检查和 `os.path.isfile`，图片输入不做检查。
+- **本机 ffmpeg 的风险。** 恶意 H.264 字节流仍由本机 ffmpeg 解码，需要隔离环境，并及时更新 ffmpeg。载体测试只证明上述两类载体被拦截，不证明 ffmpeg 在所有格式下都不会外联。
+- **编码超时。** 4K、60 fps、120 秒的单段用 CPU 软编码时，可能触及单段 600 秒的编码超时。
+- **未实测的环境。** Windows 和 Playwright 自带的 Chromium 未实测。不可信页面仍需 OS 级出站隔离和资源配额。

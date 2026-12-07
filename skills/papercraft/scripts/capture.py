@@ -1,12 +1,12 @@
 """Deterministic review captures and videos of a papercraft build (window.__papercraft hook).
 
 Serves a dedicated, public build folder, opens the page in Chrome (headless, GPU), waits for the build, runs each shot
-on the fixed clock and saves a PNG or an MP4 into --out (default <public build folder>/frames/). Prints the build time,
+on the fixed clock and saves a PNG or an MP4 into --out (default <public-build-folder>/frames/). Prints the build time,
 the frame, the pieces, the standing cards in frame, the slowest prints, the hero's card-clipping check and bounded
 samples of page errors and console messages, and exits non-zero on a page error, a clipping hero, a walk that does not
 arrive or a video whose frames do not add up.
 
-    python scripts/capture.py <public build folder> [shots ...]
+    python scripts/capture.py <public-build-folder> [shots ...]
                               [--page index.html] [--out frames] [--size 1600x900] [--ss 1]
                               [--safe all|meta|tiktok|shorts] [--hook __papercraft]
                               [--audio] [--loop] [--paper-ratio 18] [--lufs -16] [--paper-gain 0]
@@ -44,8 +44,8 @@ Video. Frames go through Chrome's WebCodecs H.264 encoder (GPU: 60-200 fps inste
 ffmpeg to the MP4 every platform takes (H.264 High, yuv420p, BT.709, +faststart). The first encoded frame is a set of
 colour patches, read back to learn which range and matrix this encoder wrote (they differ by machine and are not
 tagged): without it blacks crush and colours shift. PNG screenshots are used instead (lossless frames, slower) with
---png-frames, --safe, --ss above 1, an odd frame size, HTML drawn over the canvas (the fast path records the canvas
-alone), no WebCodecs, an encoder failure or a failed colour check. Every MP4's frame count is checked.
+--png-frames, --safe, --ss above 1, HTML drawn over the canvas (the fast path records the canvas alone), no
+WebCodecs, an encoder failure or a failed colour check. Every MP4's frame count is checked.
 
 Audio (--audio). The page's hook renders the stems (renderAudio: the paper sounds the harness logged, the score of
 H.setMusicRenderer); --paper-wav / --music-wav replace them with local regular audio files, cut to the clip.
@@ -54,6 +54,15 @@ With music, the paper peak is set --paper-ratio dB under the music peak and the 
 never normalised. A paper stem with under ~78 % of its energy below 1.5 kHz gets a gentle low-pass (it is bright).
 The music fades out over the clip's last second or less; --loop leaves it unfaded, for a film whose end runs back
 into its start (render the score without its own fades too: references/sound.md).
+
+Limits per run (checked before the page is served, or the run stops when a budget is spent):
+    each side up to 8192 px, and W x H x ss^2 up to 36 megapixels
+    video: 1-120 fps, each clip up to 120 s, even width and height
+    up to 7200 frames in all (e.g. 120 s at 60 fps), each still counting 1
+    up to 8 GiB written (frames, the WebCodecs stream, audio stems, MP4s, stills)
+    up to 30 minutes of wall clock
+    --verify-frames up to 60; a page audio stem up to 64 MiB
+A longer film: render it in several runs and join the parts with ffmpeg.
 
 Needs Playwright 1.48+ and installed Chrome or Playwright Chromium (plus ffmpeg/ffprobe for video). Prepare browser
 dependencies separately from the capture. A parent process enforces a 30-minute wall-clock limit, including stalled
@@ -89,7 +98,7 @@ _SCRIPT_DIR = str(Path(__file__).resolve().parent)
 if _SCRIPT_DIR not in sys.path:
     sys.path.insert(0, _SCRIPT_DIR)
 
-from output_paths import filename_stem, linked_path, output_directory, output_file
+from output_paths import filename_stem, linked_path, local_input_file, output_directory, output_file
 
 FORMATS = {
     '720p': (1280, 720), '1080p': (1920, 1080), '1440p': (2560, 1440), '4k': (3840, 2160), 'uhd': (3840, 2160),
@@ -103,6 +112,7 @@ MAX_CHUNK = 64 << 20
 MAX_DISK_BYTES = 8 * 1024**3
 MAX_AUDIO_STEM_BYTES = 64 << 20
 MAX_VERIFY_FRAMES = 60
+MAX_FRAMES = 7200   # per run, every still counting 1: 120 s at 60 fps
 AUDIO_FORMAT_WHITELIST = 'wav,mp3,aac,flac,ogg,mov,matroska,webm,aiff,caf'
 
 
@@ -148,23 +158,6 @@ def validate_hook(value):
     if not isinstance(value, str) or not re.fullmatch(r'[A-Za-z_$][A-Za-z0-9_$]{0,127}', value):
         raise ValueError('--hook must be a valid JavaScript identifier up to 128 characters')
     return value
-
-
-def normalize_darwin_alias(path):
-    if sys.platform == 'darwin' and len(path.parts) > 1 and path.parts[1] in ('tmp', 'var'):
-        alias = Path('/') / path.parts[1]
-        if alias.resolve() == Path('/private') / path.parts[1]:
-            return alias.resolve().joinpath(*path.parts[2:])
-    return path
-
-
-def local_media_file(path_str):
-    if not path_str or str(path_str).startswith(('//', '\\')):
-        raise ValueError('media input must be a local regular file')
-    path = normalize_darwin_alias(Path(os.path.abspath(path_str)))
-    if any(linked_path(part) for part in (path, *path.parents)) or not path.is_file():
-        raise ValueError('media input must be a local regular file without symbolic links')
-    return str(path.resolve(strict=True))
 
 
 def remaining_timeout(deadline, maximum):
@@ -518,7 +511,7 @@ def prep_wav(src, dst, start, sec, *, format_whitelist=AUDIO_FORMAT_WHITELIST, t
     exe = shutil.which('ffmpeg')
     if not exe:
         raise RuntimeError('ffmpeg is not on PATH')
-    safe_src = local_media_file(str(src))
+    safe_src = str(local_input_file(src))
     start_s = number(start, 0, 1e6)
     sec_s = number(sec, 0.001, 120)
     cmd = [exe, '-y', '-v', 'error', '-nostdin',
@@ -662,7 +655,7 @@ def capture_webcodecs(pg, hook, W, H, sec, fps, keys, start, way, h264_path, upl
         if (s.display === 'none' || s.visibility === 'hidden' || +s.opacity === 0) continue;
         const b = el.getBoundingClientRect();
         if (b.width > 0 && b.height > 0 && b.left < r.right && b.right > r.left && b.top < r.bottom && b.bottom > r.top)
-          return { ok: false, reason: `HTML is drawn over the canvas (<${el.tagName.toLowerCase()}${el.id ? '#' + el.id : ''}>)` };
+          return { ok: false, reason: `HTML is drawn over the canvas (<${el.tagName.toLowerCase()}${el.id ? '#' + el.id.slice(0, 64) : ''}>)` };
       }
       const base = { width: W, height: H, framerate: fps, avc: { format: 'annexb' } };
       const rate = Math.min(240_000_000, Math.max(40_000_000, Math.round(W * H * fps * 1.2)));
@@ -784,6 +777,44 @@ def capture_webcodecs(pg, hook, W, H, sec, fps, keys, start, way, h264_path, upl
     res['elapsed'] = time.perf_counter() - t0
     res['mode'] = 'quantizer' if preflight['qp'] is not None else 'bitrate'
     return res
+
+
+def run_webcodecs(pg, hook, W, H, sec, fps, keys, start, way, h264_path, upload_state, upload_lock, disk_bytes):
+    """capture_webcodecs with the disk budget kept: every byte the page uploaded counts, whether the capture returns
+    or raises. Exits the run when the upload hit the budget. Any other failure removes the partial stream and comes
+    back as { ok: False, error } for the PNG fallback. Returns (result, disk_bytes)."""
+    with upload_lock:   # bytes left by an earlier clip were counted then
+        upload_state['bytes'] = 0
+        upload_state['limit_exceeded'] = False
+    wc = error = None
+    try:
+        wc = capture_webcodecs(pg, hook, W, H, sec, fps, keys, start, way, h264_path, upload_state, upload_lock,
+                               max(0, MAX_DISK_BYTES - disk_bytes))
+    except Exception as exc:
+        error = exc
+    finally:
+        with upload_lock:   # capture_webcodecs has revoked the token: no upload can land after this
+            disk_bytes += upload_state.get('bytes', 0)
+            exceeded = bool(upload_state.get('limit_exceeded'))
+            upload_state['bytes'] = 0
+            upload_state['limit_exceeded'] = False
+    if exceeded or disk_bytes > MAX_DISK_BYTES:
+        raise SystemExit('capture exceeded the 8 GiB budget')
+    if error is not None:
+        try:
+            Path(h264_path).unlink(missing_ok=True)
+        except OSError:
+            pass   # the shot's staging folder is removed when the shot ends
+        return {'ok': False, 'error': str(error)}, disk_bytes
+    return wc, disk_bytes
+
+
+def count_written(path, disk_bytes):
+    """Add a file this run wrote to the 8 GiB disk budget; exit the run when it is spent."""
+    disk_bytes += os.path.getsize(path)
+    if disk_bytes > MAX_DISK_BYTES:
+        raise SystemExit('capture exceeded the 8 GiB budget')
+    return disk_bytes
 
 
 def detect_colour(h264_path, *, deadline=None):
@@ -911,11 +942,16 @@ def encode(frames_dir, fps, mp4):
     return encode_mp4(frames_dir, None, fps, None, mp4)
 
 
+def max_page_stem_chars():
+    """The longest base64 text a page audio stem of MAX_AUDIO_STEM_BYTES can take (read at call time)."""
+    return (MAX_AUDIO_STEM_BYTES * 4) // 3 + 4
+
+
 def decode_page_wav(b64_text, destination, disk_bytes):
     """Validate and decode a base64 RIFF/WAVE stem returned by an untrusted page."""
     if not isinstance(b64_text, str):
         raise ValueError('page audio stem is not a base64 string')
-    if len(b64_text) > (MAX_AUDIO_STEM_BYTES * 4) // 3 + 4:
+    if len(b64_text) > max_page_stem_chars():
         raise ValueError('page audio stem exceeds the 64 MiB limit')
     try:
         raw = base64.b64decode(b64_text, validate=True)
@@ -974,8 +1010,8 @@ def main():
         if min(W, H) < 1 or max(W, H) > 8192 or W * H * ss ** 2 > 36_000_000:
             raise ValueError('capture exceeds the 8192-side or 36 megapixel supersampled frame limit')
         hook = validate_hook(a.hook)
-        paper_wav_arg = local_media_file(a.paper_wav) if a.paper_wav else None
-        music_wav_arg = local_media_file(a.music_wav) if a.music_wav else None
+        paper_wav_arg = str(local_input_file(a.paper_wav)) if a.paper_wav else None
+        music_wav_arg = str(local_input_file(a.music_wav)) if a.music_wav else None
         paper_ratio = number(a.paper_ratio, -60, 60)
         lufs = number(a.lufs, -60, 0)
         paper_gain = number(a.paper_gain, -60, 60)
@@ -992,8 +1028,8 @@ def main():
                 frames += max(1, round(sec * fps))
             else:
                 frames += 1
-        if frames > 3600:
-            raise ValueError('capture exceeds the 3600-frame budget')
+        if frames > MAX_FRAMES:
+            raise ValueError(f'capture exceeds the {MAX_FRAMES}-frame budget')
     except (OSError, ValueError) as exc:
         ap.error(str(exc))
 
@@ -1080,21 +1116,33 @@ def main():
                     logs.report('console messages')
                     raise SystemExit(1)
                 cur = q
-                stats = pg.evaluate("""([h, limit]) => {
+                # The page's text is cut to the limit in the page; diagnostics.record and display() cut it again. The
+                # limit is part of the script (a Python int), not an argument the page could rewrite. JSON.stringify
+                # and String.prototype.slice belong to the page, so the cut is kept only if it is a string within the
+                # limit (a primitive string's length cannot be faked). A null prototype keeps the result from being
+                # read as a thenable.
+                text_limit = str(int(diagnostics.MAX_TEXT))
+                stats = pg.evaluate("""(h) => {
                     const p = window[h];
                     const text = JSON.stringify({buildMs: p.buildMs, pieces: p.pieces, frame: p.frame,
                         prints: p.printStats?.(5)});
-                    return {text: text.slice(0, limit), truncated: text.length > limit};
-                }""", [hook, diagnostics.MAX_TEXT])
+                    const cut = typeof text === 'string' ? text.slice(0, __LIMIT__) : '';
+                    const ok = typeof cut === 'string' && cut.length <= __LIMIT__;
+                    return { __proto__: null, text: ok ? cut : '',
+                             truncated: !ok || typeof text !== 'string' || text.length > __LIMIT__ };
+                }""".replace('__LIMIT__', text_limit), hook)
                 diagnostics.record('build', stats['text'], name, truncated=stats['truncated'])
                 print(f'[{q}] untrusted page build metrics {display(stats["text"], 2400)}')
-                clips = pg.evaluate("""([h, limit]) => {
+                clips = pg.evaluate("""(h) => {
                     const p = window[h];
                     const clips = p.clips && p.hasHero !== false ? p.clips() : null;
                     if (clips == null) return null;
                     const text = JSON.stringify(clips);
-                    return {count: clips.length, text: text.slice(0, limit), truncated: text.length > limit};
-                }""", [hook, diagnostics.MAX_TEXT])
+                    const cut = typeof text === 'string' ? text.slice(0, __LIMIT__) : '';
+                    const ok = typeof cut === 'string' && cut.length <= __LIMIT__;
+                    return { __proto__: null, count: clips.length, text: ok ? cut : '',
+                             truncated: !ok || typeof text !== 'string' || text.length > __LIMIT__ };
+                }""".replace('__LIMIT__', text_limit), hook)
                 if clips is not None:
                     count = clips['count']
                     diagnostics.record('clips', clips['text'], name, truncated=clips['truncated'])
@@ -1106,168 +1154,197 @@ def main():
                 sec, fps, keys, start, way = payload
                 n = max(1, round(sec * fps))
                 shot_stage = Path(tempfile.mkdtemp(dir=staging))
-                h264_path = shot_stage / 'raw.h264'
-                fdir = None
-                colour, wi, hero_end = None, 0, None
-                why = ('--png-frames' if a.png_frames else '--safe draws over the canvas' if a.safe
-                       else '--ss above 1' if ss != 1 else 'an odd frame size' if (W % 2 or H % 2)
-                       else 'ffmpeg is not on PATH' if not have_ffmpeg else None)
-                if why is None:
-                    try:
-                        wc = capture_webcodecs(pg, hook, W, H, sec, fps, keys, start, way, h264_path,
-                                               upload_state, server.upload_lock, max(0, MAX_DISK_BYTES - disk_bytes))
-                        disk_bytes += upload_state.get('bytes', 0)
-                        if upload_state.get('limit_exceeded') or disk_bytes > MAX_DISK_BYTES:
-                            raise SystemExit('capture exceeded the 8 GiB budget')
-                        if wc.get('ok') and h264_path.is_file() and h264_path.stat().st_size > 0:
-                            colour = detect_colour(h264_path, deadline=deadline)
-                            if colour and colour[2] <= 10.0:
-                                wi = int(wc.get('wi') or 0)
-                                hero_end = wc.get('heroPos')
-                                print(f'{name}: {n} frames through WebCodecs ({wc["mode"]}) in {wc["elapsed"]:.2f} s '
-                                      f'({n / max(0.001, wc["elapsed"]):.0f} fps); '
-                                      f'the encoder wrote {"full" if colour[0] == "pc" else "limited"}-range {colour[1]} '
-                                      f'(patches off by {colour[2]:.1f})')
-                            else:
-                                why = "the encoder's colours could not be verified" + (f' (patches off by {colour[2]:.0f} levels)' if colour else '')
-                                colour = None
-                        else:
-                            raw_reason = wc.get('reason', 'the encoder wrote nothing')
-                            diagnostics.record('webcodecs.fallback', raw_reason, name)
-                            why = 'untrusted page fallback: ' + display(raw_reason, 200)
-                    except SystemExit:
-                        raise
-                    except Exception as exc:
-                        diagnostics.record('webcodecs.error', str(exc), name)
-                        why = 'the WebCodecs capture failed (potentially untrusted): ' + display(exc, 200)
-                if why is not None and not a.png_frames:
-                    print(f'{name}: PNG frames instead of the WebCodecs stream ({why})')
-
-                if not colour:
-                    fdir = Path(tempfile.mkdtemp(dir=staging))
-                    pg.evaluate('([h, s]) => { const P = window[h]; P.restart(); P.step(0); if (s > 0) P.step(s); }', [hook, start])
-                    for k in keys:
-                        pg.evaluate('(k) => dispatchEvent(new KeyboardEvent("keydown", { code: k, key: k }))', k)
-                    wi = 0
-                    for i in range(n):
-                        if way:   # steer toward the next waypoint (a stick held that way); stop at the last
-                            while wi < len(way):
-                                h = pg.evaluate('h => { const p = window[h].heroPos; return [p.x, p.z]; }', hook)
-                                dx, dz = way[wi][0] - h[0], way[wi][1] - h[1]
-                                if dx * dx + dz * dz > 0.36:
-                                    break
-                                wi += 1
-                            if wi < len(way):
-                                pg.evaluate('([h, dx, dz]) => window[h].steer(dx, dz)', [hook, dx, dz])
-                            else:
-                                pg.evaluate('h => window[h].steer(null)', hook)
-                        pg.evaluate('([h, dt, fps]) => window[h].step(dt, fps)', [hook, 1 / fps, fps])
-                        frame = fdir / f'f_{i:05d}.png'
-                        pg.screenshot(path=frame)
-                        disk_bytes += frame.stat().st_size
-                        if disk_bytes > MAX_DISK_BYTES or time.monotonic() > deadline:
-                            raise SystemExit('capture exceeded the 8 GiB or 30 minute budget')
-                    for k in keys:
-                        pg.evaluate('(k) => dispatchEvent(new KeyboardEvent("keyup", { code: k, key: k }))', k)
-                    if way:
-                        pg.evaluate('h => window[h].steer(null)', hook)
-                        hero_end = pg.evaluate('h => { const p = window[h].heroPos; return [+p.x.toFixed(1), +p.z.toFixed(1)]; }', hook)
-
-                if way:
-                    diagnostics.record('route', {'reached': wi, 'of': len(way), 'hero': hero_end}, name)
-                    print(f'{name}: waypoints reached {wi} of {len(way)}, untrusted page hero at {display(hero_end)}')
-                    if wi < len(way):
-                        failed = True
-
-                base_stem = name
-                if ((out / base_stem).exists() or linked_path(out / base_stem)
-                        or (out / (base_stem + '.mp4')).exists() or linked_path(out / (base_stem + '.mp4'))):
-                    base_stem = f'{name}-{shot_stage.name}'
-                filename_stem(base_stem)
-                frames_dest = None
-                if fdir is not None:
-                    frames_dest = out / base_stem
-                    fdir.rename(frames_dest)
-
-                if not have_ffmpeg:
-                    print(f'{name}: {n} frames at {fps:g} fps in {frames_dest} (ffmpeg is not on PATH; saving the PNG sequence)')
-                    continue
-
-                # the stems: the hook's (the paper sounds the harness logged, the scene's score) or the files given
-                paper_wav = music_wav = None
-                try:
-                    if paper_wav_arg:
-                        paper_wav = prep_wav(paper_wav_arg, shot_stage / 'paper.wav', start, sec,
-                                             timeout=remaining_timeout(deadline, 60))
-                    if music_wav_arg:
-                        music_wav = prep_wav(music_wav_arg, shot_stage / 'music.wav', start, sec,
-                                             timeout=remaining_timeout(deadline, 60))
-                    if a.audio and (not paper_wav or not music_wav):
-                        au_res = pg.evaluate(
-                            'async ([h, dur, from]) => window[h].renderAudio ? await window[h].renderAudio(dur, { from }) : null',
-                            [hook, n / fps, start])
-                        if isinstance(au_res, dict):
-                            for b64_key, stem in (('paperWavB64', 'paper'), ('musicWavB64', 'music')):
-                                if (paper_wav if stem == 'paper' else music_wav) or not au_res.get(b64_key):
-                                    continue
-                                raw = shot_stage / f'{stem}_hook.wav'
-                                disk_bytes = decode_page_wav(au_res[b64_key], raw, disk_bytes)
-                                done = prep_wav(raw, shot_stage / f'{stem}.wav', 0.0, sec,
-                                                format_whitelist='wav', timeout=remaining_timeout(deadline, 60))
-                                if stem == 'paper':
-                                    paper_wav = done
+                try:   # the shot's staging folder goes when the shot ends, however it ends (every `continue`)
+                    h264_path = shot_stage / 'raw.h264'
+                    fdir = None
+                    colour, wi, hero_end = None, 0, None
+                    why = ('--png-frames' if a.png_frames else '--safe draws over the canvas' if a.safe
+                           else '--ss above 1' if ss != 1 else 'an odd frame size' if (W % 2 or H % 2)
+                           else 'ffmpeg is not on PATH' if not have_ffmpeg else None)
+                    if why is None:
+                        # every uploaded byte is counted, also when the page throws mid-upload; the budget ends the run
+                        wc, disk_bytes = run_webcodecs(pg, hook, W, H, sec, fps, keys, start, way, h264_path,
+                                                       upload_state, server.upload_lock, disk_bytes)
+                        try:
+                            if wc.get('error') is not None:
+                                diagnostics.record('webcodecs.error', wc['error'], name)
+                                why = 'the WebCodecs capture failed (potentially untrusted): ' + display(wc['error'], 200)
+                            elif wc.get('ok') and h264_path.is_file() and h264_path.stat().st_size > 0:
+                                colour = detect_colour(h264_path, deadline=deadline)
+                                if colour and colour[2] <= 10.0:
+                                    wi = int(wc.get('wi') or 0)
+                                    hero_end = wc.get('heroPos')
+                                    print(f'{name}: {n} frames through WebCodecs ({wc["mode"]}) in {wc["elapsed"]:.2f} s '
+                                          f'({n / max(0.001, wc["elapsed"]):.0f} fps); '
+                                          f'the encoder wrote {"full" if colour[0] == "pc" else "limited"}-range {colour[1]} '
+                                          f'(patches off by {colour[2]:.1f})')
                                 else:
-                                    music_wav = done
-                            if not paper_wav and not music_wav:
-                                print('  audio: no paper sound was logged in this window and the scene has no music renderer: a silent video')
-                        else:
-                            print(f'  audio: window.{hook}.renderAudio is not available on this page (pass --paper-wav / --music-wav)')
-                except (RuntimeError, ValueError) as exc:
-                    diagnostics.record('audio.error', str(exc), name)
-                    print(f'{name}: audio failed (potentially untrusted): {display(exc, 400)}')
-                    failed = True
-                    continue
+                                    why = "the encoder's colours could not be verified" + (f' (patches off by {colour[2]:.0f} levels)' if colour else '')
+                                    colour = None
+                            else:
+                                raw_reason = wc.get('reason', 'the encoder wrote nothing')
+                                diagnostics.record('webcodecs.fallback', raw_reason, name)
+                                why = 'untrusted page fallback: ' + display(raw_reason, 200)
+                        except SystemExit:
+                            raise
+                        except Exception as exc:
+                            diagnostics.record('webcodecs.error', str(exc), name)
+                            why = 'the WebCodecs capture failed (potentially untrusted): ' + display(exc, 200)
+                    if why is not None and not a.png_frames:
+                        print(f'{name}: PNG frames instead of the WebCodecs stream ({why})')
 
-                encoded = shot_stage / 'video.mp4'
-                src = h264_path if colour else frames_dest
-                try:
-                    ok = encode_mp4(src, colour, fps, n, encoded, paper_wav=paper_wav, music_wav=music_wav,
-                                    paper_ratio=paper_ratio, lufs=lufs, paper_gain=paper_gain, loop=a.loop,
-                                    deadline=deadline)
-                except RuntimeError as exc:
-                    diagnostics.record('encode.error', str(exc), name)
-                    if frames_dest is not None:
-                        raise SystemExit(f'{exc}; PNGs retained in {frames_dest}') from exc
-                    print(f'{name}: {exc}')
-                    failed = True
+                    if not colour:
+                        fdir = Path(tempfile.mkdtemp(dir=staging))
+                        pg.evaluate('([h, s]) => { const P = window[h]; P.restart(); P.step(0); if (s > 0) P.step(s); }', [hook, start])
+                        for k in keys:
+                            pg.evaluate('(k) => dispatchEvent(new KeyboardEvent("keydown", { code: k, key: k }))', k)
+                        wi = 0
+                        for i in range(n):
+                            if way:   # steer toward the next waypoint (a stick held that way); stop at the last
+                                while wi < len(way):
+                                    h = pg.evaluate('h => { const p = window[h].heroPos; return [p.x, p.z]; }', hook)
+                                    dx, dz = way[wi][0] - h[0], way[wi][1] - h[1]
+                                    if dx * dx + dz * dz > 0.36:
+                                        break
+                                    wi += 1
+                                if wi < len(way):
+                                    pg.evaluate('([h, dx, dz]) => window[h].steer(dx, dz)', [hook, dx, dz])
+                                else:
+                                    pg.evaluate('h => window[h].steer(null)', hook)
+                            pg.evaluate('([h, dt, fps]) => window[h].step(dt, fps)', [hook, 1 / fps, fps])
+                            frame = fdir / f'f_{i:05d}.png'
+                            pg.screenshot(path=frame)
+                            disk_bytes += frame.stat().st_size
+                            if disk_bytes > MAX_DISK_BYTES or time.monotonic() > deadline:
+                                raise SystemExit('capture exceeded the 8 GiB or 30 minute budget')
+                        for k in keys:
+                            pg.evaluate('(k) => dispatchEvent(new KeyboardEvent("keyup", { code: k, key: k }))', k)
+                        if way:
+                            pg.evaluate('h => window[h].steer(null)', hook)
+                            hero_end = pg.evaluate('h => { const p = window[h].heroPos; return [+p.x.toFixed(1), +p.z.toFixed(1)]; }', hook)
+
+                    if way:
+                        diagnostics.record('route', {'reached': wi, 'of': len(way), 'hero': hero_end}, name)
+                        print(f'{name}: waypoints reached {wi} of {len(way)}, untrusted page hero at {display(hero_end)}')
+                        if wi < len(way):
+                            failed = True
+
+                    base_stem = name
+                    if ((out / base_stem).exists() or linked_path(out / base_stem)
+                            or (out / (base_stem + '.mp4')).exists() or linked_path(out / (base_stem + '.mp4'))):
+                        base_stem = f'{name}-{shot_stage.name}'
+                    filename_stem(base_stem)
+                    frames_dest = None
+                    if fdir is not None:
+                        frames_dest = out / base_stem
+                        fdir.rename(frames_dest)
+
+                    if not have_ffmpeg:
+                        print(f'{name}: {n} frames at {fps:g} fps in {frames_dest} (ffmpeg is not on PATH; saving the PNG sequence)')
+                        continue
+
+                    # the stems: the hook's (the paper sounds the harness logged, the scene's score) or the files given
+                    paper_wav = music_wav = None
+                    try:
+                        if paper_wav_arg:
+                            paper_wav = prep_wav(paper_wav_arg, shot_stage / 'paper.wav', start, sec,
+                                                 timeout=remaining_timeout(deadline, 60))
+                            disk_bytes = count_written(paper_wav, disk_bytes)
+                        if music_wav_arg:
+                            music_wav = prep_wav(music_wav_arg, shot_stage / 'music.wav', start, sec,
+                                                 timeout=remaining_timeout(deadline, 60))
+                            disk_bytes = count_written(music_wav, disk_bytes)
+                        if a.audio and (not paper_wav or not music_wav):
+                            # Defence in depth: the page's stems are checked for type and length in the page, before
+                            # their base64 is copied into this process; decode_page_wav checks them again. The limit
+                            # is written into the script as a Python int: Playwright rebuilds the argument object in
+                            # the page by plain assignment, where an Object.prototype accessor could change what an
+                            # argument reads. Object literals define their own properties (no Object.prototype setter
+                            # runs), and a null prototype keeps the result from being read as a thenable.
+                            au_res = pg.evaluate("""async (arg) => {
+                              const P = window[arg.h];
+                              if (!P || typeof P.renderAudio !== 'function') return null;
+                              const r = await P.renderAudio(arg.dur, { from: arg.from });
+                              if (r === null || typeof r !== 'object') return { __proto__: null };
+                              const one = (v) => (v == null ? null
+                                : typeof v !== 'string' ? { __proto__: null, invalidType: true }
+                                : v.length <= __LIMIT__ ? v : { __proto__: null, tooLarge: v.length });
+                              const p = r.paperWavB64, m = r.musicWavB64;   // each read once
+                              return { __proto__: null, paperWavB64: one(p), musicWavB64: one(m) };
+                            }""".replace('__LIMIT__', str(int(max_page_stem_chars()))),
+                                {'h': hook, 'dur': n / fps, 'from': start})
+                            if isinstance(au_res, dict):
+                                for b64_key, stem in (('paperWavB64', 'paper'), ('musicWavB64', 'music')):
+                                    value = au_res.get(b64_key)
+                                    if (paper_wav if stem == 'paper' else music_wav) or value is None or value == '':
+                                        continue
+                                    if isinstance(value, dict):   # the page-side check said no: fail, never call ffmpeg
+                                        if 'tooLarge' in value:
+                                            raise ValueError('page audio stem exceeds the 64 MiB limit')
+                                        raise ValueError('page audio stem is not a base64 string')
+                                    raw = shot_stage / f'{stem}_hook.wav'
+                                    disk_bytes = decode_page_wav(value, raw, disk_bytes)
+                                    done = prep_wav(raw, shot_stage / f'{stem}.wav', 0.0, sec,
+                                                    format_whitelist='wav', timeout=remaining_timeout(deadline, 60))
+                                    disk_bytes = count_written(done, disk_bytes)
+                                    if stem == 'paper':
+                                        paper_wav = done
+                                    else:
+                                        music_wav = done
+                                if not paper_wav and not music_wav:
+                                    print('  audio: no paper sound was logged in this window and the scene has no music renderer: a silent video')
+                            else:
+                                print(f'  audio: window.{hook}.renderAudio is not available on this page (pass --paper-wav / --music-wav)')
+                    except (RuntimeError, ValueError) as exc:
+                        diagnostics.record('audio.error', str(exc), name)
+                        print(f'{name}: audio failed (potentially untrusted): {display(exc, 400)}')
+                        failed = True
+                        continue
+
+                    encoded = shot_stage / 'video.mp4'
+                    src = h264_path if colour else frames_dest
+                    try:
+                        ok = encode_mp4(src, colour, fps, n, encoded, paper_wav=paper_wav, music_wav=music_wav,
+                                        paper_ratio=paper_ratio, lufs=lufs, paper_gain=paper_gain, loop=a.loop,
+                                        deadline=deadline)
+                    except RuntimeError as exc:
+                        diagnostics.record('encode.error', str(exc), name)
+                        if frames_dest is not None:
+                            raise SystemExit(f'{exc}; PNGs retained in {frames_dest}') from exc
+                        print(f'{name}: {exc}')
+                        failed = True
+                        continue
+                    if not ok:
+                        continue
+                    disk_bytes += encoded.stat().st_size
+                    if disk_bytes > MAX_DISK_BYTES:
+                        raise SystemExit('capture exceeded the 8 GiB budget')
+                    mp4 = safe_replace_new(encoded, out, base_stem + '.mp4')
+                    pr = probe_mp4(mp4, timeout=remaining_timeout(deadline, 60))
+                    if not (pr and pr['video']):
+                        print(f'{name}: -> {mp4}  (ffprobe could not read it back)')
+                        failed = True
+                        continue
+                    v, au = pr['video'], pr['audio']
+                    au_str = f' + {au["codec_name"]} {au["sample_rate"]} Hz {au["channels"]} ch' if au else ' (silent)'
+                    print(f'{name}: -> {mp4}  [{v["codec_name"]} {v["width"]}x{v["height"]} {v["pix_fmt"]} {pr["duration"]:.2f} s{au_str}, {pr["size"] / 1048576:.2f} MB]')
+                    got = int(v.get('nb_frames') or 0)
+                    if got != n:
+                        print(f'  ERROR: the MP4 holds {got} frames, {n} were captured')
+                        failed = True
+                    if (paper_wav or music_wav) and not au:
+                        print('  ERROR: the stems did not make it into the MP4')
+                        failed = True
+                    if a.verify_frames > 0:
+                        vpaths, disk_bytes, _ = extract_verify_frames(
+                            mp4, staging, out, f'{base_stem}_verify', a.verify_frames, pr['duration'],
+                            deadline=deadline, disk_bytes=disk_bytes)
+                        print(f'  verify frames ({len(vpaths)}): ' + ', '.join(vp.name for vp in vpaths))
                     continue
-                if not ok:
-                    continue
-                disk_bytes += encoded.stat().st_size
-                if disk_bytes > MAX_DISK_BYTES:
-                    raise SystemExit('capture exceeded the 8 GiB budget')
-                mp4 = safe_replace_new(encoded, out, base_stem + '.mp4')
-                pr = probe_mp4(mp4, timeout=remaining_timeout(deadline, 60))
-                if not (pr and pr['video']):
-                    print(f'{name}: -> {mp4}  (ffprobe could not read it back)')
-                    failed = True
-                    continue
-                v, au = pr['video'], pr['audio']
-                au_str = f' + {au["codec_name"]} {au["sample_rate"]} Hz {au["channels"]} ch' if au else ' (silent)'
-                print(f'{name}: -> {mp4}  [{v["codec_name"]} {v["width"]}x{v["height"]} {v["pix_fmt"]} {pr["duration"]:.2f} s{au_str}, {pr["size"] / 1048576:.2f} MB]')
-                got = int(v.get('nb_frames') or 0)
-                if got != n:
-                    print(f'  ERROR: the MP4 holds {got} frames, {n} were captured')
-                    failed = True
-                if (paper_wav or music_wav) and not au:
-                    print('  ERROR: the stems did not make it into the MP4')
-                    failed = True
-                if a.verify_frames > 0:
-                    vpaths, disk_bytes, _ = extract_verify_frames(
-                        mp4, staging, out, f'{base_stem}_verify', a.verify_frames, pr['duration'],
-                        deadline=deadline, disk_bytes=disk_bytes)
-                    print(f'  verify frames ({len(vpaths)}): ' + ', '.join(vp.name for vp in vpaths))
-                continue
+                finally:
+                    # safe to remove: PNG frames were moved to out/<name>, the MP4 by safe_replace_new and the
+                    # verify frames were staged in `staging`; what is left is the raw stream, stems and a failed MP4
+                    shutil.rmtree(shot_stage, ignore_errors=True)
             if kind == 'walk':
                 r = pg.evaluate('([h, pts]) => { const P = window[h]; P.restart(); P.step(3.2); const r = P.walkPath(pts); P.step(1 / 60); return r; }', [hook, payload])
                 diagnostics.record('walk', r, name)

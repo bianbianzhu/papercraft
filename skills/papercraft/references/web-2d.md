@@ -328,10 +328,10 @@ spring sampled into `linear()` easings (size 0.3; scale the duration with size: 
   each frame with `canvas.toBlob` (or a headless browser screenshot) and assemble with ffmpeg. Avoid MediaRecorder for
   final output (variable frame timing). The 2D template exposes `window.__papercraft.restart()`,
   `window.__papercraft.step(seconds)` (fixed 1/60 s steps, then one render) and `resume()` (back to the live loop);
-  `?capture` hides the hint. `scripts/capture.py <project> clip:video=6,30 --size reel --page <page>` does the frames
-  and the MP4 for you. On a 2D page the shots `overview`, `midrise`, `at=`, `walk=`, `hold=`, `look=X,Z,ZOOM`,
-  `video=`, `timeline=` and `route=` work; `spot=`, `test`, `key`, `mood=`, `--safe` and `--audio` are 3D only (add
-  sound in the edit, from the kit's offline renders: `sound.md` section 9).
+  `?capture` hides the hint. `scripts/capture.py <public-build-folder> clip:video=6,30 --size reel --page <page>`
+  does the frames and the MP4 for you. On a 2D page the shots `overview`, `midrise`, `at=`, `walk=`, `hold=`,
+  `look=X,Z,ZOOM`, `video=`, `timeline=` and `route=` work; `spot=`, `test`, `key`, `mood=`, `--safe` and `--audio`
+  are 3D only (add sound in the edit, from the kit's offline renders: `sound.md` section 9).
 - Another frame (a 9:16 Reel, a square post, 4K): `?size=1080x1920` or createHarness2D({ size, aspect, subject });
   the short side keeps the scale, a tall frame comes closer and lifts the focus row clear of a platform's captions,
   and the world is built for the frame the page opens with (`formats.md`).
